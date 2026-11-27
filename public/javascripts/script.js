@@ -14,6 +14,9 @@ let activeSearchKeyword = '';
 let activeSearchMode = 'title';
 let activeType = '';
 let isLoadingMore = false;
+// Mỗi lần tải danh sách mới tăng số này; phản hồi của lần tải cũ đến muộn sẽ bị bỏ qua.
+let listRequestId = 0;
+let aiRequestId = 0;
 
 // ==========================================
 // 2. KHỞI TẠO
@@ -100,8 +103,10 @@ function buildBooksUrl(limit) {
 }
 
 async function fetchCurrentBooks(limit, append) {
+    const requestId = append ? listRequestId : ++listRequestId;
     const response = await fetch(buildBooksUrl(limit), { cache: 'no-store' });
     const result = await response.json();
+    if (requestId !== listRequestId) return; // đã có yêu cầu mới hơn
     if (!response.ok || !result.success) throw new Error(result.error || 'Không tải được dữ liệu sách');
 
     const rows = Array.isArray(result.data) ? result.data : [];
@@ -166,8 +171,13 @@ async function showRandomBook() {
     hideError();
     showInitialLoading(true);
     try {
-        const response = await fetch(`${BOOKS_API}/random`, { cache: 'no-store' });
+        const requestId = ++listRequestId;
+        // Chọn ngẫu nhiên trong thể loại đang lọc (nếu có).
+        const type = document.getElementById('typeFilter')?.value || '';
+        const url = type ? `${BOOKS_API}/random?type=${encodeURIComponent(type)}` : `${BOOKS_API}/random`;
+        const response = await fetch(url, { cache: 'no-store' });
         const result = await response.json();
+        if (requestId !== listRequestId) return;
         if (!response.ok || !result.success) throw new Error(result.error || 'Không chọn được sách ngẫu nhiên');
         currentMode = 'single';
         currentBooks = result.data ? [result.data] : [];
@@ -259,10 +269,9 @@ function renderGrid(books) {
             tagsHtml += `<span class="inline-block bg-slate-100 text-slate-600 text-[11px] font-medium px-2 py-1 rounded-md mr-1.5 mb-1.5 border border-slate-200">${escapeHtml(tag)}</span>`;
         });
 
-        const encodedData = encodeURIComponent(JSON.stringify(book));
         const card = document.createElement('div');
         card.className = 'book-card bg-white rounded-2xl border border-slate-200 p-5 flex flex-col h-full cursor-pointer relative overflow-hidden group';
-        card.onclick = () => openModal(encodedData);
+        card.onclick = () => openModal(book);
 
         card.innerHTML = `
             <div class="flex-grow flex flex-col">
@@ -322,12 +331,11 @@ function showError(message) {
 // ==========================================
 // 5. AGNES AI QUA SERVER API
 // ==========================================
-async function openModal(encodedData) {
-    const book = JSON.parse(decodeURIComponent(encodedData));
+async function openModal(book) {
+    const requestId = ++aiRequestId;
     const title = book.Title || 'Đang cập nhật';
     const author = book.Author || 'Đang cập nhật';
     const tags = parseTags(book.Types);
-    const tagsString = tags.length ? tags.join(', ') : 'Không có';
 
     const modal = document.getElementById('aiModal');
     const modalContent = document.getElementById('aiModalContent');
@@ -350,23 +358,14 @@ async function openModal(encodedData) {
     modalContent.classList.remove('scale-95');
 
     try {
-        const promptString = `Bạn là một chuyên gia tư vấn sách giáo dục chuyên nghiệp.
-Nhiệm vụ của bạn là viết một đoạn giới thiệu ngắn gọn (khoảng 3-4 câu), khách quan và hấp dẫn về cuốn sách được cung cấp.
-Yêu cầu bắt buộc:
-- Sử dụng ngôn từ chuẩn mực, truyền cảm hứng.
-- Tuyệt đối không dùng văn phong quá trẻ con hoặc nhí nhảnh.
-- Khi đưa ra lời khuyên hoặc tương tác với người đọc (trong độ tuổi học sinh), hãy sử dụng đại từ nhân xưng là "con".
-Hãy tư vấn cuốn sách này:
-- Tên sách: "${title}"
-- Tác giả: "${author}"
-- Chủ đề/Thể loại: "${tagsString}"`;
-
+        // Server tự dựng prompt từ dữ liệu sách; trình duyệt chỉ gửi mã sách.
         const response = await fetch('/api/ai', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ prompt: promptString })
+            body: JSON.stringify({ no: book.No })
         });
         const aiData = await response.json();
+        if (requestId !== aiRequestId) return; // người dùng đã mở cuốn khác
         if (!response.ok) throw new Error(aiData.error || 'AI request failed');
 
         const rawText = String(aiData.text || 'Không có nội dung trả về.');
@@ -379,14 +378,16 @@ Hãy tư vấn cuốn sách này:
         document.getElementById('aiLoading').style.display = 'none';
         document.getElementById('aiResultText').style.display = 'block';
     } catch (error) {
+        if (requestId !== aiRequestId) return;
         console.error('Lỗi Agnes AI:', error);
         document.getElementById('aiLoading').style.display = 'none';
-        document.getElementById('aiErrorText').innerText = `Lỗi từ Agnes AI: ${error.message || error}. Vui lòng thử lại.`;
+        document.getElementById('aiErrorText').innerText = `Lỗi từ Agnes AI: ${String(error.message || error).replace(/\.$/, "")}. Vui lòng thử lại.`;
         document.getElementById('aiError').style.display = 'flex';
     }
 }
 
 function closeModal() {
+    aiRequestId++;
     const modal = document.getElementById('aiModal');
     const modalContent = document.getElementById('aiModalContent');
     modal.classList.add('opacity-0', 'pointer-events-none');

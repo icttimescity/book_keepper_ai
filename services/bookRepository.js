@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { supabaseSelect } = require('./supabaseRest');
 
-const LOCAL_DATA_PATH = path.join(__dirname, '..', 'public', 'data', 'databookT35.json');
+const LOCAL_DATA_PATH = path.join(__dirname, '..', 'data', 'databookT35.json');
 const INDEX_CACHE_MS = 5 * 60 * 1000;
 const MAX_BATCH = 1000;
 
@@ -67,6 +67,7 @@ async function loadSupabaseIndex() {
   }
 
   const nos = [];
+  const typesByNo = new Map();
   const typeSet = new Set();
   let offset = 0;
 
@@ -80,8 +81,11 @@ async function loadSupabaseIndex() {
 
     data.forEach((row) => {
       const no = Number(row.No);
-      if (Number.isFinite(no) && no > 0) nos.push(no);
       const type = String(row.Types || '').trim();
+      if (Number.isFinite(no) && no > 0) {
+        nos.push(no);
+        typesByNo.set(no, type);
+      }
       if (type && type !== '#N/A') typeSet.add(type);
     });
 
@@ -93,6 +97,7 @@ async function loadSupabaseIndex() {
 
   supabaseIndexCache = {
     nos,
+    typesByNo,
     categories: Array.from(typeSet).sort((a, b) => a.localeCompare(b, 'vi'))
   };
   supabaseIndexCacheAt = Date.now();
@@ -104,6 +109,17 @@ function invalidateBookIndexCache() {
   supabaseIndexCache = null;
   supabaseIndexCacheAt = 0;
   // Local fallback is bundled/static; it is intentionally not mutated by admin writes.
+}
+
+// Chuẩn hóa để tìm kiếm không phân biệt hoa/thường và dấu tiếng Việt (chỉ dùng cho dữ liệu offline).
+function foldText(value) {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .trim();
 }
 
 function getLocalCategories() {
@@ -127,11 +143,13 @@ function parseOffset(value) {
   return Math.max(0, Math.trunc(num));
 }
 
-async function getRandomPageFromSupabase({ seed, offset, limit }) {
+async function getRandomPageFromSupabase({ seed, offset, limit, type }) {
   const index = await loadSupabaseIndex();
-  const order = seededShuffle(index.nos, seed);
+  const selectedType = String(type || '').trim();
+  const pool = selectedType ? index.nos.filter((no) => index.typesByNo.get(no) === selectedType) : index.nos;
+  const order = seededShuffle(pool, seed);
   const selectedNos = order.slice(offset, offset + limit);
-  if (!selectedNos.length) return { data: [], total: index.nos.length, source: 'supabase' };
+  if (!selectedNos.length) return { data: [], total: pool.length, source: 'supabase' };
 
   const { data } = await supabaseSelect({
     select: '*',
@@ -141,13 +159,14 @@ async function getRandomPageFromSupabase({ seed, offset, limit }) {
   const map = new Map(data.map((row) => [Number(row.No), normalizeBook(row)]));
   return {
     data: selectedNos.map((no) => map.get(no)).filter(Boolean),
-    total: index.nos.length,
+    total: pool.length,
     source: 'supabase'
   };
 }
 
-function getRandomPageFromLocal({ seed, offset, limit }) {
-  const books = loadLocalBooks();
+function getRandomPageFromLocal({ seed, offset, limit, type }) {
+  const selectedType = String(type || '').trim();
+  const books = loadLocalBooks().filter((book) => !selectedType || String(book.Types || '').trim() === selectedType);
   const order = seededShuffle(books.map((book) => book.No), seed);
   const selectedNos = order.slice(offset, offset + limit);
   const map = new Map(books.map((book) => [book.No, book]));
@@ -184,14 +203,14 @@ async function getSearchPageFromSupabase({ q, searchMode, type, offset, limit })
 }
 
 function getSearchPageFromLocal({ q, searchMode, type, offset, limit }) {
-  const keyword = String(q || '').trim().toLocaleLowerCase('vi');
+  const keyword = foldText(q);
   const selectedType = String(type || '').trim();
   const field = searchMode === 'author' ? 'Author' : 'Title';
 
   const filtered = loadLocalBooks().filter((book) => {
     if (selectedType && String(book.Types || '').trim() !== selectedType) return false;
     if (!keyword) return true;
-    return String(book[field] || '').toLocaleLowerCase('vi').includes(keyword);
+    return foldText(book[field]).includes(keyword);
   });
 
   return {
@@ -201,7 +220,7 @@ function getSearchPageFromLocal({ q, searchMode, type, offset, limit }) {
   };
 }
 
-async function listBooks(query) {
+async function listBooks(query, options = {}) {
   const mode = query.mode === 'search' ? 'search' : 'random';
   const limit = parseLimit(query.limit, mode === 'random' ? 100 : 100);
   const offset = parseOffset(query.offset);
@@ -220,6 +239,8 @@ async function listBooks(query) {
       ? await getSearchPageFromSupabase(args)
       : await getRandomPageFromSupabase(args);
   } catch (error) {
+    // Trang admin không được lặng lẽ hiển thị dữ liệu offline: admin sửa/xóa theo No trên Supabase.
+    if (options.noFallback) throw error;
     console.warn('[Books] Supabase unavailable, using local fallback:', error.message);
     const fallback = mode === 'search'
       ? getSearchPageFromLocal(args)
@@ -239,9 +260,9 @@ async function getCategories() {
   }
 }
 
-async function getRandomBook() {
+async function getRandomBook(type) {
   const seed = `${Date.now()}-${Math.random()}`;
-  const page = await listBooks({ mode: 'random', seed, offset: 0, limit: 1 });
+  const page = await listBooks({ mode: 'random', seed, offset: 0, limit: 1, type: type || '' });
   return {
     data: page.data[0] || null,
     source: page.source,
@@ -249,8 +270,22 @@ async function getRandomBook() {
   };
 }
 
+async function getBookByNo(no) {
+  const target = Number(no);
+  if (!Number.isInteger(target) || target <= 0) return null;
+  try {
+    const { data } = await supabaseSelect({ select: '*', No: `eq.${target}`, limit: 1 });
+    return data[0] ? normalizeBook(data[0]) : null;
+  } catch (error) {
+    console.warn('[Book by No] Supabase unavailable, using local fallback:', error.message);
+    return loadLocalBooks().find((book) => book.No === target) || null;
+  }
+}
+
 module.exports = {
   listBooks,
+  getBookByNo,
+  foldText,
   getCategories,
   getRandomBook,
   loadLocalBooks,

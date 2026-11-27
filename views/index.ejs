@@ -11,61 +11,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
     rel="stylesheet">
 
-  <style>
-    body {
-      font-family: 'Plus Jakarta Sans', sans-serif;
-      background-color: #f8fafc;
-    }
-
-    /* Hiệu ứng thẻ sách */
-    .book-card {
-      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-    }
-
-    .book-card:hover {
-      transform: translateY(-4px);
-      box-shadow: 0 12px 24px -8px rgba(59, 130, 246, 0.15), 0 4px 8px -4px rgba(59, 130, 246, 0.1);
-      border-color: #bfdbfe;
-    }
-
-    /* Spinner Loading */
-    .loader {
-      border: 3px solid #e2e8f0;
-      border-top: 3px solid #3b82f6;
-      border-radius: 50%;
-      width: 32px;
-      height: 32px;
-      animation: spin 1s linear infinite;
-    }
-
-    @keyframes spin {
-      0% {
-        transform: rotate(0deg);
-      }
-
-      100% {
-        transform: rotate(360deg);
-      }
-    }
-
-    /* Custom Scrollbar */
-    ::-webkit-scrollbar {
-      width: 6px;
-    }
-
-    ::-webkit-scrollbar-track {
-      background: transparent;
-    }
-
-    ::-webkit-scrollbar-thumb {
-      background: #cbd5e1;
-      border-radius: 10px;
-    }
-
-    ::-webkit-scrollbar-thumb:hover {
-      background: #94a3b8;
-    }
-  </style>
+  <link rel="stylesheet" href="/stylesheets/style.css">
 </head>
 
 <body class="text-slate-800 antialiased min-h-screen flex flex-col">
@@ -132,7 +78,7 @@
         </svg>
       </div>
       <h3 class="text-lg font-bold text-red-900">Không thể tải dữ liệu thư viện</h3>
-      <p class="text-sm text-red-600 max-w-md mt-2" id="errorText">Vui lòng kiểm tra file databookT35.json trong thư mục public/data.</p>
+      <p class="text-sm text-red-600 max-w-md mt-2" id="errorText">Vui lòng kiểm tra kết nối mạng rồi thử lại.</p>
       <button onclick="loadBooksData()"
         class="mt-6 px-5 py-2.5 bg-red-600 hover:bg-red-700 text-white rounded-xl text-sm font-semibold transition-colors shadow-sm">Thử
         lại ngay</button>

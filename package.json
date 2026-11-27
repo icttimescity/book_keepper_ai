@@ -1,18 +1,19 @@
 {
-  "name": "myapp",
-  "version": "0.0.0",
+  "name": "book-keeper-ai",
+  "version": "1.0.0",
   "private": true,
   "scripts": {
     "start": "node ./bin/www",
+    "test": "node --test test/*.test.js",
     "check:supabase": "node ./scripts/check-supabase.js"
   },
   "dependencies": {
-    "cookie-parser": "~1.4.4",
-    "debug": "~2.6.9",
-    "ejs": "~2.6.1",
-    "express": "~4.16.1",
-    "http-errors": "~1.6.3",
-    "morgan": "~1.9.1"
+    "cookie-parser": "^1.4.7",
+    "debug": "^2.6.9",
+    "ejs": "^3.1.10",
+    "express": "^4.22.3",
+    "http-errors": "^2.0.1",
+    "morgan": "^1.10.1"
   },
   "engines": {
     "node": ">=18"

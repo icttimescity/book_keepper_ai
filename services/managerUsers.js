@@ -19,18 +19,28 @@ function validateUsername(value) {
   return username;
 }
 
+const MIN_PASSWORD_LENGTH = 8;
+
+// Chỉ áp dụng cho mật khẩu mới (tạo / đổi mật khẩu). Mật khẩu cũ vẫn đăng nhập được.
 function validatePassword(value) {
   const password = String(value || '');
-  if (password.length < 4 || password.length > 128) {
-    throw new Error('Mật khẩu phải có từ 4 đến 128 ký tự.');
+  if (password.length < MIN_PASSWORD_LENGTH || password.length > 128) {
+    throw new Error(`Mật khẩu phải có từ ${MIN_PASSWORD_LENGTH} đến 128 ký tự.`);
   }
+  if (!password.trim()) throw new Error('Mật khẩu không được chỉ gồm khoảng trắng.');
   return password;
 }
 
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(validatePassword(password), salt, 64).toString('hex');
+  const hash = crypto.scryptSync(String(password || ''), salt, 64).toString('hex');
   return `scrypt$${salt}$${hash}`;
+}
+
+// Dấu vân tay của password_hash, nhúng vào cookie phiên.
+// Khi mật khẩu đổi, dấu vân tay đổi và mọi phiên cũ của tài khoản đó hết hiệu lực.
+function passwordVersion(storedHash) {
+  return crypto.createHash('sha256').update(String(storedHash || '')).digest('base64url').slice(0, 16);
 }
 
 function verifyPassword(password, stored) {
@@ -94,24 +104,64 @@ async function authenticateManager(username, password) {
   const manager = await findManagerByUsername(username);
   if (!manager || !manager.active || !verifyPassword(password, manager.password_hash)) return null;
 
+  let storedHash = manager.password_hash;
+
   // Nếu user được tạo thủ công trong Supabase với mật khẩu thường nằm trong
   // password_hash, tự chuyển sang hash scrypt sau lần đăng nhập thành công.
-  if (!isHashedPassword(manager.password_hash)) {
+  if (!isHashedPassword(storedHash)) {
+    const upgraded = hashPassword(password);
     try {
       await supabaseTableRequest(TABLE, 'PATCH', { id: `eq.${Number(manager.id)}` }, {
-        password_hash: hashPassword(password),
+        password_hash: upgraded,
         updated_at: new Date().toISOString()
       }, {
         keyMode: 'admin',
         prefer: 'return=minimal'
       });
+      storedHash = upgraded;
     } catch (error) {
       // Không chặn đăng nhập nếu việc nâng cấp hash tạm thời thất bại.
       console.warn('[Manager password upgrade]', error.message);
     }
   }
 
-  return safeManager(manager);
+  invalidateManagerCache(manager.id);
+  return { ...safeManager(manager), passwordVersion: passwordVersion(storedHash) };
+}
+
+// ---- Kiểm tra phiên của tài khoản quản lý ----
+// Cache ngắn để không phải gọi Supabase ở mọi request; bị xóa ngay khi admin sửa/xóa tài khoản.
+const SESSION_CHECK_TTL_MS = 30 * 1000;
+const managerCache = new Map();
+
+function invalidateManagerCache(id) {
+  if (id === undefined) managerCache.clear();
+  else managerCache.delete(Number(id));
+}
+
+async function getManagerForSession(id) {
+  const numericId = Number(id);
+  if (!Number.isInteger(numericId) || numericId <= 0) return null;
+  const cached = managerCache.get(numericId);
+  if (cached && Date.now() - cached.at < SESSION_CHECK_TTL_MS) return cached.row;
+
+  const { data } = await supabaseTableRequest(TABLE, 'GET', {
+    select: 'id,username,display_name,password_hash,active',
+    id: `eq.${numericId}`,
+    limit: 1
+  }, undefined, { keyMode: 'admin' });
+  const row = Array.isArray(data) && data[0] ? data[0] : null;
+  managerCache.set(numericId, { row, at: Date.now() });
+  return row;
+}
+
+// Phiên hợp lệ khi: tài khoản còn tồn tại, đang hoạt động, cùng username
+// và chưa đổi mật khẩu kể từ lúc đăng nhập.
+async function isManagerSessionValid(session) {
+  const row = await getManagerForSession(session?.userId);
+  if (!row || !row.active) return false;
+  if (cleanText(row.username).toLowerCase() !== cleanText(session.username).toLowerCase()) return false;
+  return passwordVersion(row.password_hash) === session.pv;
 }
 
 async function listManagers() {
@@ -130,7 +180,7 @@ async function createManager(input) {
   const payload = {
     username,
     display_name: displayName,
-    password_hash: hashPassword(input.password),
+    password_hash: hashPassword(validatePassword(input.password)),
     active: input.active !== false,
     updated_at: new Date().toISOString()
   };
@@ -155,7 +205,9 @@ async function updateManager(id, input) {
     payload.display_name = displayName;
   }
   if (input.active !== undefined) payload.active = Boolean(input.active);
-  if (String(input.password || '')) payload.password_hash = hashPassword(input.password);
+  if (String(input.password || '')) payload.password_hash = hashPassword(validatePassword(input.password));
+
+  invalidateManagerCache(numericId);
 
   const { data } = await supabaseTableRequest(TABLE, 'PATCH', { id: `eq.${numericId}` }, payload, {
     keyMode: 'admin',
@@ -169,6 +221,7 @@ async function updateManager(id, input) {
 async function deleteManager(id) {
   const numericId = Number(id);
   if (!Number.isInteger(numericId) || numericId <= 0) throw new Error('ID người quản lý không hợp lệ.');
+  invalidateManagerCache(numericId);
   await supabaseTableRequest(TABLE, 'DELETE', { id: `eq.${numericId}` }, undefined, {
     keyMode: 'admin',
     prefer: 'return=minimal'
@@ -193,5 +246,9 @@ module.exports = {
   deleteManager,
   hashPassword,
   verifyPassword,
+  validatePassword,
+  passwordVersion,
+  isManagerSessionValid,
+  invalidateManagerCache,
   isMissingManagerTableError
 };

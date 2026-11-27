@@ -11,32 +11,36 @@ Mở:
 - Học sinh: http://localhost:3000
 - Admin: http://localhost:3000/admin
 
-Tài khoản admin mặc định trong `.env`: `admin` / `admin`.
+Sao chép `.env.example` thành `.env` rồi điền giá trị thật. **Không commit `.env`** (đã có trong `.gitignore`).
+
+Chạy test: `npm test`.
 
 ## Dữ liệu học sinh
 
 - Nguồn chính: Supabase `public.books`
-- Nguồn dự phòng: `public/data/databookT35.json` (8.335 bản ghi đã chuẩn hóa)
+- Nguồn dự phòng: `data/databookT35.json` (8.335 bản ghi đã chuẩn hóa, không còn tải công khai qua web)
 - Frontend không tải toàn bộ dữ liệu; nó gọi API theo trang.
 - Ban đầu 100 sách ngẫu nhiên; Xem thêm 50/lần.
 - Tìm kiếm thủ công theo tên/tác giả.
 - Lọc thể loại chạy ngay khi đổi dropdown.
-- Chọn ngẫu nhiên trả về 1 cuốn.
+- Chọn ngẫu nhiên trả về 1 cuốn (trong thể loại đang lọc, nếu có).
 
 ## API học sinh
 
 - `GET /api/books?mode=random&seed=abc&offset=0&limit=100`
 - `GET /api/books?mode=search&searchMode=title&q=doraemon&type=Truyện%20tranh&offset=0&limit=100`
 - `GET /api/books/categories`
-- `GET /api/books/random`
+- `GET /api/books/random?type=Truyện%20tranh`
+- `POST /api/ai` với body `{ "no": 123 }`: server tự dựng prompt từ dữ liệu sách, cache kết quả 24 giờ, giới hạn 20 lượt gọi mới / IP / 10 phút
 - `GET /api/books/health`
 
-Nếu Supabase lỗi/timeout, server tự dùng JSON offline.
+Nếu Supabase lỗi/timeout, trang học sinh tự dùng JSON offline. Trang admin thì **không** dùng dữ liệu offline mà báo lỗi rõ ràng, để tránh sửa/xóa dựa trên dữ liệu cũ.
 
 ## Admin
 
 Nhánh `/admin` đã có:
-- Login mặc định `admin/admin`
+- Đăng nhập bằng `ADMIN_USERNAME` / `ADMIN_PASSWORD` trong `.env` (khi `NODE_ENV=production`, mật khẩu `admin` hoặc dưới 8 ký tự bị từ chối)
+- Sai mật khẩu 5 lần / 15 phút cho một tài khoản (hoặc 20 lần cho một IP) sẽ bị tạm khóa
 - Xem/tìm danh sách
 - Thêm sách
 - Sửa sách
@@ -48,7 +52,7 @@ Nhánh `/admin` đã có:
 
 ## Environment
 
-`.env` đã chứa Supabase URL, Publishable key và Agnes AI key theo yêu cầu. Khi lấy được Secret key từ Supabase Dashboard > Settings > API Keys, chỉ cần điền:
+Điền Supabase URL, Publishable key, Agnes AI key vào `.env`. Secret key lấy từ Supabase Dashboard > Settings > API Keys:
 
 ```env
 SUPABASE_SECRET_KEY=sb_secret_xxx
@@ -58,11 +62,13 @@ Không cần sửa mã nguồn.
 
 ## Cập nhật: tài khoản quản lý
 
-- Tài khoản `admin/admin` vẫn là Admin chính và lấy từ `.env`.
+- Admin chính lấy từ `.env` (`ADMIN_USERNAME` / `ADMIN_PASSWORD`).
 - Các tài khoản quản lý bổ sung được lưu trong bảng Supabase `public.manager_users`.
 - Admin chính có thể thêm, sửa, khóa hoặc xóa tài khoản quản lý ngay tại `/admin`.
 - Tài khoản quản lý có thể đăng nhập `/admin` và thêm/sửa/xóa/import sách, nhưng không được quản lý tài khoản khác.
-- Mật khẩu tài khoản quản lý được lưu dạng hash `scrypt`, không lưu plaintext.
+- Mật khẩu tài khoản quản lý được lưu dạng hash `scrypt`, không lưu plaintext. Mật khẩu mới phải có ít nhất 8 ký tự; mật khẩu không bị cắt khoảng trắng.
+- Khóa, xóa hoặc đổi mật khẩu một tài khoản quản lý sẽ làm phiên đăng nhập hiện tại của họ mất hiệu lực (trong vòng tối đa 30 giây).
+- Đổi `ADMIN_PASSWORD` sẽ đăng xuất mọi phiên admin chính. `ADMIN_SESSION_SECRET` cần ít nhất 16 ký tự; nếu để trống hoặc `change-me`, server tự sinh secret tạm (khởi động lại là phải đăng nhập lại).
 
 ### Khởi tạo bảng manager_users (chỉ làm một lần)
 
@@ -94,7 +100,7 @@ Trang admin sẽ kiểm tra header, No không hợp lệ và No trùng trong fil
 ## Hai chế độ import sách
 
 - **Thêm mới**: hệ thống bỏ qua `No` trong file, lấy `No` lớn nhất đang có và tự gán số mới liên tiếp. Không sửa hoặc ghi đè bất kỳ sách cũ nào.
-- **Sửa / cập nhật**: hệ thống dùng `No` trong file làm khóa. `No` đã tồn tại sẽ được cập nhật; `No` chưa tồn tại sẽ được thêm mới.
+- **Sửa / cập nhật**: hệ thống dùng `No` trong file làm khóa. `No` đã tồn tại sẽ được cập nhật; `No` chưa tồn tại sẽ được thêm mới. **Ô để trống giữ nguyên dữ liệu cũ**, không bị ghi đè thành "Đang cập nhật".
 - File chỉ được đọc và kiểm tra khi vừa chọn. Dữ liệu chỉ được ghi sau khi người quản lý bấm một trong hai nút và xác nhận cảnh báo.
 
 ## Quy tắc an toàn import
@@ -132,6 +138,8 @@ Khi chạy local, `.env` trong project được ưu tiên để tránh biến m�
 ## `.env` và `.env.example`
 
 Hai file phải có cùng danh sách biến và cùng thứ tự. `.env` chứa giá trị đang chạy thật; `.env.example` chỉ là mẫu để biết cần cấu hình những biến nào, nên giá trị key trong `.env.example` là placeholder.
+
+Schema tham chiếu cho bảng `books` (khóa `No` duy nhất, RLS chỉ cho học sinh đọc) nằm ở `supabase/books.sql`.
 
 Project hiện chỉ dùng ba biến Supabase sau:
 

@@ -93,6 +93,7 @@
 
     <section class="bg-white rounded-2xl border overflow-hidden">
       <div class="p-4 flex items-center justify-between"><h2 class="font-bold">Danh sách sách</h2><span id="adminCount" class="text-sm text-slate-500"></span></div>
+      <div id="adminBooksError" class="hidden mx-4 mb-3 bg-red-50 border border-red-200 text-red-800 rounded-lg p-3 text-sm"></div>
       <div class="overflow-auto">
         <table class="min-w-full text-sm">
           <thead class="bg-slate-50 text-left"><tr><th class="p-3">No</th><th class="p-3">Tên sách</th><th class="p-3">Tác giả</th><th class="p-3">Thể loại</th><th class="p-3">Tủ</th><th class="p-3">Vị trí</th><th class="p-3">Thao tác</th></tr></thead>
@@ -154,7 +155,7 @@
       <input type="hidden" id="managerId">
       <label class="block text-sm mb-3">Tài khoản<input id="managerUsername" class="mt-1 w-full border rounded-lg px-3 py-2" placeholder="vd: quanly01" required></label>
       <label class="block text-sm mb-3">Tên hiển thị<input id="managerDisplayName" class="mt-1 w-full border rounded-lg px-3 py-2" placeholder="vd: Cô Lan" required></label>
-      <label class="block text-sm mb-3">Mật khẩu<input id="managerPassword" type="password" class="mt-1 w-full border rounded-lg px-3 py-2" placeholder="Khi sửa có thể để trống để giữ mật khẩu cũ"></label>
+      <label class="block text-sm mb-3">Mật khẩu<input id="managerPassword" type="password" class="mt-1 w-full border rounded-lg px-3 py-2" minlength="8" placeholder="Tối thiểu 8 ký tự. Khi sửa có thể để trống để giữ mật khẩu cũ"></label>
       <label class="flex gap-2 items-center text-sm mb-3"><input id="managerActive" type="checkbox" checked> Cho phép đăng nhập</label>
       <div id="managerFormError" class="text-sm text-red-600 mt-3"></div>
       <div class="flex justify-end gap-2 mt-5"><button type="button" id="cancelManagerDialog" class="px-4 py-2 bg-slate-100 rounded-lg">Hủy</button><button class="px-4 py-2 bg-indigo-600 text-white rounded-lg font-semibold">Lưu</button></div>

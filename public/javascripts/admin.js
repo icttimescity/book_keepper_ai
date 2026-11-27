@@ -110,9 +110,14 @@ async function loadBooks(page = 1) {
   const q = $('adminSearch').value.trim();
   if (q) params.set('q', q);
 
-  const res = await fetch('/api/books?' + params.toString(), { cache: 'no-store' });
-  const data = await res.json();
-  if (!res.ok || !data.success) return alert(data.error || 'Không tải được dữ liệu');
+  const res = await fetch('/admin/api/books?' + params.toString(), { cache: 'no-store' });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) return handleSessionExpired();
+  if (!res.ok || !data.success) {
+    showBooksError(data.error || 'Không tải được dữ liệu');
+    return;
+  }
+  hideBooksError();
 
   total = Number(data.total || 0);
   totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -125,6 +130,41 @@ async function loadBooks(page = 1) {
   currentPage = total === 0 ? 1 : requestedPage;
   rows = data.data || [];
   renderTable();
+}
+
+function handleSessionExpired() {
+  alert('Phiên đăng nhập đã hết hạn hoặc tài khoản đã bị khóa. Vui lòng đăng nhập lại.');
+  window.location.href = '/admin';
+}
+
+function showBooksError(message) {
+  const box = $('adminBooksError');
+  if (box) {
+    box.textContent = message;
+    box.classList.remove('hidden');
+  }
+  rows = [];
+  total = 0;
+  totalPages = 1;
+  currentPage = 1;
+  renderTable();
+  $('adminPageInfo').textContent = 'Không có dữ liệu.';
+}
+
+function hideBooksError() {
+  const box = $('adminBooksError');
+  if (box) box.classList.add('hidden');
+}
+
+// Gọi API ghi dữ liệu; tự xử lý phiên hết hạn.
+async function adminFetchJson(url, options) {
+  const res = await fetch(url, options);
+  const data = await res.json().catch(() => ({ success: false, error: `HTTP ${res.status}` }));
+  if (res.status === 401) {
+    handleSessionExpired();
+    throw new Error('Phiên đăng nhập không còn hiệu lực.');
+  }
+  return { res, data };
 }
 
 function getPaginationItems(current, pages) {
@@ -211,7 +251,7 @@ function renderTable() {
     <tr class="border-t">
       <td class="p-3">${esc(book.No)}</td><td class="p-3 min-w-64">${esc(book.Title)}</td><td class="p-3">${esc(book.Author)}</td>
       <td class="p-3">${esc(book.Types)}</td><td class="p-3">${esc(book.Shelf)}</td><td class="p-3">${esc(book.Position)}</td>
-      <td class="p-3 whitespace-nowrap"><button class="text-blue-600 font-semibold mr-3" onclick='editBook(${JSON.stringify(book).replace(/'/g,"&#39;")})'>Sửa</button><button class="text-red-600 font-semibold" onclick="deleteBook(${Number(book.No)})">Xóa</button></td>
+      <td class="p-3 whitespace-nowrap"><button class="text-blue-600 font-semibold mr-3" onclick="editBookByNo(${Number(book.No)})">Sửa</button><button class="text-red-600 font-semibold" onclick="deleteBook(${Number(book.No)})">Xóa</button></td>
     </tr>`).join('') : '<tr><td colspan="7" class="p-8 text-center text-slate-500">Không có sách phù hợp.</td></tr>';
 
   renderPagination();
@@ -263,9 +303,13 @@ function openForm(book) {
     $('manualModeHint').className = 'text-xs rounded-lg bg-blue-50 border border-blue-200 text-blue-800 px-3 py-2 mb-3';
     $('manualModeHint').textContent = `Đang sửa sách No ${book.No}. Thao tác này chỉ cập nhật cuốn sách đang chọn.`;
     $('fNo').required = true;
+    $('fNo').readOnly = true;
+    $('fNo').classList.add('bg-slate-100');
     $('saveBookBtn').textContent = 'Lưu thay đổi';
     $('saveBookBtn').className = 'px-4 py-2 bg-blue-600 text-white rounded-lg font-semibold';
   } else {
+    $('fNo').readOnly = false;
+    $('fNo').classList.remove('bg-slate-100');
     $('manualModePanel').classList.remove('hidden');
     setManualBookMode('add');
   }
@@ -274,7 +318,11 @@ function openForm(book) {
   $('bookDialog').classList.add('flex');
 }
 function closeForm(){ $('bookDialog').classList.add('hidden'); $('bookDialog').classList.remove('flex'); }
-window.editBook = (book) => openForm(book);
+// Tra sách theo No trong danh sách đang hiển thị (không nhúng dữ liệu sách vào HTML để tránh XSS).
+window.editBookByNo = (no) => {
+  const book = rows.find(item => Number(item.No) === Number(no));
+  if (book) openForm(book);
+};
 
 function formBook(){
   return {
@@ -297,12 +345,11 @@ async function saveBook(e) {
 
   // Nút Sửa ở từng dòng luôn sửa đúng bản ghi đã chọn như trước.
   if (original) {
-    const res = await fetch(`/admin/api/books/${encodeURIComponent(original)}`, {
+    const { res, data } = await adminFetchJson(`/admin/api/books/${encodeURIComponent(original)}`, {
       method: 'PUT',
       headers: {'Content-Type':'application/json'},
       body: JSON.stringify(book)
     });
-    const data = await res.json();
     if (!res.ok || !data.success) { $('formError').textContent = data.error || 'Không lưu được'; return; }
     closeForm();
     await loadBooks(currentPage);
@@ -311,6 +358,7 @@ async function saveBook(e) {
 
   if (manualBookMode === 'update') {
     const no = Number(book.No);
+    // Ô để trống sẽ giữ nguyên dữ liệu cũ của sách này.
     if (!Number.isInteger(no) || no <= 0) {
       $('formError').textContent = 'Chế độ Sửa / cập nhật yêu cầu No là số nguyên lớn hơn 0.';
       return;
@@ -320,12 +368,11 @@ async function saveBook(e) {
     if (!confirm('Thêm mới cuốn sách này?\n\nHệ thống sẽ tự cấp No tiếp theo và không ghi đè bất kỳ sách cũ nào.')) return;
   }
 
-  const res = await fetch('/admin/api/books/manual', {
+  const { res, data } = await adminFetchJson('/admin/api/books/manual', {
     method: 'POST',
     headers: {'Content-Type':'application/json'},
     body: JSON.stringify({ mode: manualBookMode, book })
   });
-  const data = await res.json();
   if (!res.ok || !data.success) {
     $('formError').textContent = data.error || 'Không lưu được';
     return;
@@ -334,8 +381,7 @@ async function saveBook(e) {
   closeForm();
   if (manualBookMode === 'add') {
     alert(`Đã thêm mới sách với No ${data.assignedNo}.`);
-    // Sách thêm mới nằm ở cuối danh sách No tăng dần.
-    await loadBooks(Math.max(1, Math.ceil((total + 1) / pageSize)));
+    await showLastPageOfAllBooks();
   } else {
     alert(data.action === 'updated'
       ? `Đã cập nhật sách No ${data.assignedNo}.`
@@ -344,10 +390,16 @@ async function saveBook(e) {
   }
 }
 
+// Sách thêm mới nằm ở cuối danh sách No tăng dần: bỏ từ khóa tìm kiếm rồi nhảy tới trang cuối.
+async function showLastPageOfAllBooks() {
+  $('adminSearch').value = '';
+  await loadBooks(1);
+  if (totalPages > 1) await loadBooks(totalPages);
+}
+
 window.deleteBook = async (no) => {
   if (!confirm(`Xóa sách No ${no}?`)) return;
-  const res = await fetch(`/admin/api/books/${no}`,{method:'DELETE'});
-  const data = await res.json();
+  const { res, data } = await adminFetchJson(`/admin/api/books/${Number(no)}`, { method: 'DELETE' });
   if (!res.ok || !data.success) return alert(data.error || 'Không xóa được');
   await loadBooks(currentPage);
 };
@@ -464,7 +516,7 @@ async function runImport(mode) {
 - Hệ thống tự đánh No mới liên tiếp từ số lớn nhất hiện có + 1.`
       : `SỬA / CẬP NHẬT ${items.length} bản ghi từ file "${pendingImportFileName}"?
 
-- No đã tồn tại sẽ bị cập nhật bằng dữ liệu trong file.
+- No đã tồn tại sẽ bị cập nhật bằng dữ liệu trong file (ô để trống giữ nguyên dữ liệu cũ).
 - No chưa tồn tại sẽ được thêm mới.
 
 Hãy chắc chắn đây đúng là thao tác bạn muốn.`;
@@ -477,33 +529,38 @@ Hãy chắc chắn đây đúng là thao tác bạn muốn.`;
     $('importUpdateBtn').disabled = true;
     let firstAssigned = null;
     let lastAssigned = null;
+    let updatedCount = 0;
+    let insertedCount = 0;
 
     for (let i = 0; i < items.length; i += 500) {
       const batch = items.slice(i, i + 500);
       status.textContent = `${isAdd ? 'Đang thêm mới' : 'Đang sửa / cập nhật'} ${done}/${items.length}...`;
-      const res = await fetch('/admin/api/import', {
+      const { res, data } = await adminFetchJson('/admin/api/import', {
         method: 'POST',
         headers: {'Content-Type':'application/json'},
         body: JSON.stringify({ rows: batch, mode })
       });
-      const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.error || `Lỗi batch ${Math.floor(i / 500) + 1}`);
       if (isAdd) {
         if (firstAssigned === null) firstAssigned = data.assignedFrom;
         lastAssigned = data.assignedTo;
+      } else {
+        updatedCount += Number(data.updated || 0);
+        insertedCount += Number(data.inserted || 0);
       }
       done += batch.length;
     }
 
     status.textContent = isAdd
       ? `Hoàn tất: đã thêm mới ${done} bản ghi. No mới: ${firstAssigned} → ${lastAssigned}. Không ghi đè sách cũ.`
-      : `Hoàn tất: đã xử lý ${done} bản ghi theo chế độ Sửa / cập nhật.`;
+      : `Hoàn tất: đã xử lý ${done} bản ghi (cập nhật ${updatedCount}, thêm mới ${insertedCount}). Ô để trống trong file được giữ nguyên dữ liệu cũ.`;
     pendingImportItems = null;
     pendingImportFileName = '';
     $('importFile').value = '';
     $('importModePanel').classList.add('hidden');
     $('importFileInfo').classList.add('hidden');
-    await loadBooks(isAdd ? Math.max(1, Math.ceil((total + done) / pageSize)) : currentPage);
+    if (isAdd) await showLastPageOfAllBooks();
+    else await loadBooks(currentPage);
   } catch (err) {
     // Đặc biệt với Thêm mới: nếu các batch trước đã thành công, chỉ giữ lại phần chưa xử lý.
     // Nhờ đó người quản lý bấm lại sẽ không thêm trùng các batch đã hoàn tất.
@@ -525,8 +582,7 @@ async function loadManagers() {
   const status = $('managerStatus');
   status.textContent = 'Đang tải tài khoản quản lý...';
   try {
-    const res = await fetch('/admin/api/managers', { cache: 'no-store' });
-    const data = await res.json();
+    const { res, data } = await adminFetchJson('/admin/api/managers', { cache: 'no-store' });
     if (!res.ok || !data.success) {
       if (data.setupRequired) $('managerSetupNotice').classList.remove('hidden');
       throw new Error(data.error || 'Không tải được tài khoản quản lý.');
@@ -594,12 +650,22 @@ async function saveManager(e) {
     return;
   }
 
-  const res = await fetch(id ? `/admin/api/managers/${encodeURIComponent(id)}` : '/admin/api/managers', {
-    method: id ? 'PUT' : 'POST',
-    headers: {'Content-Type':'application/json'},
-    body: JSON.stringify(payload)
-  });
-  const data = await res.json();
+  if (password && password.length < 8) {
+    $('managerFormError').textContent = 'Mật khẩu phải có ít nhất 8 ký tự.';
+    return;
+  }
+
+  let res, data;
+  try {
+    ({ res, data } = await adminFetchJson(id ? `/admin/api/managers/${encodeURIComponent(id)}` : '/admin/api/managers', {
+      method: id ? 'PUT' : 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify(payload)
+    }));
+  } catch (error) {
+    $('managerFormError').textContent = error.message;
+    return;
+  }
   if (!res.ok || !data.success) {
     $('managerFormError').textContent = data.error || 'Không lưu được tài khoản quản lý.';
     return;
@@ -612,8 +678,7 @@ window.deleteManagerById = async (id) => {
   const user = managerRows.find(item => Number(item.id) === Number(id));
   if (!user) return;
   if (!confirm(`Xóa tài khoản quản lý "${user.username}"?`)) return;
-  const res = await fetch(`/admin/api/managers/${encodeURIComponent(id)}`, { method: 'DELETE' });
-  const data = await res.json();
+  const { res, data } = await adminFetchJson(`/admin/api/managers/${encodeURIComponent(id)}`, { method: 'DELETE' });
   if (!res.ok || !data.success) return alert(data.error || 'Không xóa được tài khoản.');
   await loadManagers();
 };

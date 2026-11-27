@@ -66,6 +66,11 @@ async function supabaseTableRequest(table, method = 'GET', params = {}, body, op
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
 
+    // PostgREST trả 416 khi offset vượt quá tổng số bản ghi: coi là trang rỗng, không phải lỗi.
+    if (response.status === 416 && method === 'GET') {
+      return { data: [], total: count ? parseTotal(response.headers.get('content-range'), 0) : undefined };
+    }
+
     if (!response.ok) {
       const message = data?.message || data?.error || data?.hint || text || `HTTP ${response.status}`;
       const unregistered = response.status === 401 && /unregistered api key/i.test(String(message));

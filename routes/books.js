@@ -24,9 +24,9 @@ router.get('/categories', async (_req, res) => {
   }
 });
 
-router.get('/random', async (_req, res) => {
+router.get('/random', async (req, res) => {
   try {
-    const result = await repository.getRandomBook();
+    const result = await repository.getRandomBook(String(req.query.type || ''));
     res.set('Cache-Control', 'no-store');
     res.json({ success: true, ...result });
   } catch (error) {

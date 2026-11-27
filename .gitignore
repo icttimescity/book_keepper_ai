@@ -1,3 +1,8 @@
 node_modules/
 npm-debug.log*
 .DS_Store
+
+# Bí mật cục bộ - KHÔNG commit
+.env
+.env.*
+!.env.example
