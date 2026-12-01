@@ -4,6 +4,10 @@
 const BOOKS_API = '/api/books';
 const INITIAL_BOOK_COUNT = 100;
 const LOAD_MORE_COUNT = 50;
+const LIBRARY_STORAGE_KEY = 'tuvansach.library';
+
+// Thư viện (tòa) đang xem. Mọi yêu cầu dữ liệu đều gửi kèm mã này.
+let activeLibrary = '';
 
 let currentBooks = [];
 let currentTotal = 0;
@@ -22,11 +26,77 @@ let aiRequestId = 0;
 // 2. KHỞI TẠO
 // ==========================================
 document.addEventListener('DOMContentLoaded', () => {
+    initLibrary();
     setupEvents();
     loadBooksData();
 });
 
+// ==========================================
+// CHỌN THƯ VIỆN
+// Ưu tiên: ?library= trên URL (để dán link / mã QR riêng cho từng tòa)
+// -> lựa chọn lần trước (localStorage) -> mặc định của server.
+// ==========================================
+function libraryCodes() {
+    const select = document.getElementById('libraryFilter');
+    return select ? Array.from(select.options).map((option) => option.value) : [];
+}
+
+function readStoredLibrary() {
+    try { return localStorage.getItem(LIBRARY_STORAGE_KEY) || ''; } catch (_) { return ''; }
+}
+
+function storeLibrary(code) {
+    try { localStorage.setItem(LIBRARY_STORAGE_KEY, code); } catch (_) { /* trình duyệt chặn lưu trữ: bỏ qua */ }
+}
+
+function initLibrary() {
+    const select = document.getElementById('libraryFilter');
+    const codes = libraryCodes();
+    const fromUrl = (new URLSearchParams(window.location.search).get('library') || '').toUpperCase();
+    const stored = readStoredLibrary();
+    const fallback = select?.dataset.default || codes[0] || '';
+    // Thứ tự ưu tiên: link có ?library= (vd mã QR dán ở từng tòa) -> thư viện đã chọn lần trước -> mặc định (T35).
+    activeLibrary = [fromUrl, stored].find((code) => codes.includes(code)) || fallback;
+    // Luôn ghi nhớ thư viện đang xem (kể cả khi vào bằng link / QR), để lần sau mở trang chủ vào đúng tòa đó.
+    if (activeLibrary && activeLibrary !== stored) storeLibrary(activeLibrary);
+    if (select) select.value = activeLibrary;
+    updateLibraryDisplay();
+}
+
+function updateLibraryDisplay() {
+    const select = document.getElementById('libraryFilter');
+    const name = select?.selectedOptions?.[0]?.textContent || activeLibrary;
+    const el = document.getElementById('libraryNameDisplay');
+    if (el) el.textContent = name;
+    document.title = `${name} · Trợ Lý Chọn Sách AI`;
+}
+
+function updateLibraryUrl() {
+    const url = new URL(window.location.href);
+    url.searchParams.set('library', activeLibrary);
+    window.history.replaceState(null, '', url.toString());
+}
+
+async function switchLibrary() {
+    const code = document.getElementById('libraryFilter')?.value || '';
+    if (!code || code === activeLibrary) return;
+    activeLibrary = code;
+    storeLibrary(code);
+    updateLibraryUrl();
+    updateLibraryDisplay();
+
+    // Thể loại và kết quả tìm kiếm của thư viện cũ không còn ý nghĩa: bắt đầu lại từ đầu.
+    const input = document.getElementById('manualSearchInput');
+    if (input) input.value = '';
+    activeSearchKeyword = '';
+    activeType = '';
+    await loadBooksData();
+}
+
 function setupEvents() {
+    const libraryFilter = document.getElementById('libraryFilter');
+    if (libraryFilter) libraryFilter.addEventListener('change', switchLibrary);
+
     const input = document.getElementById('manualSearchInput');
     if (input) {
         input.addEventListener('keydown', (event) => {
@@ -55,7 +125,10 @@ async function loadBooksData() {
     showInitialLoading(true);
     hideError();
     try {
+        const startId = ++listRequestId;
         await loadCategories();
+        // Trong lúc chờ thể loại, học sinh đã bấm Tìm kiếm / Chọn ngẫu nhiên: không ghi đè kết quả đó.
+        if (startId !== listRequestId) return;
         currentMode = 'random';
         currentSeed = `${Date.now()}-${Math.random()}`;
         currentOffset = 0;
@@ -70,8 +143,10 @@ async function loadBooksData() {
 }
 
 async function loadCategories() {
-    const response = await fetch(`${BOOKS_API}/categories`, { cache: 'no-store' });
+    const library = activeLibrary;
+    const response = await fetch(`${BOOKS_API}/categories?library=${encodeURIComponent(library)}`, { cache: 'no-store' });
     const result = await response.json();
+    if (library !== activeLibrary) return; // người dùng đã đổi sang thư viện khác
     if (!response.ok || !result.success) throw new Error(result.error || 'Không tải được thể loại');
 
     const select = document.getElementById('typeFilter');
@@ -87,6 +162,7 @@ async function loadCategories() {
 
 function buildBooksUrl(limit) {
     const params = new URLSearchParams();
+    params.set('library', activeLibrary);
     params.set('mode', currentMode);
     params.set('offset', String(currentOffset));
     params.set('limit', String(limit));
@@ -174,7 +250,9 @@ async function showRandomBook() {
         const requestId = ++listRequestId;
         // Chọn ngẫu nhiên trong thể loại đang lọc (nếu có).
         const type = document.getElementById('typeFilter')?.value || '';
-        const url = type ? `${BOOKS_API}/random?type=${encodeURIComponent(type)}` : `${BOOKS_API}/random`;
+        const params = new URLSearchParams({ library: activeLibrary });
+        if (type) params.set('type', type);
+        const url = `${BOOKS_API}/random?${params.toString()}`;
         const response = await fetch(url, { cache: 'no-store' });
         const result = await response.json();
         if (requestId !== listRequestId) return;
@@ -232,6 +310,76 @@ function displayNumberOrUpdating(value) {
     return Number.isFinite(num) && num > 0 ? String(num) : 'Đang cập nhật';
 }
 
+const GRID_LAYOUT_CLASS = 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6';
+const FEATURED_LAYOUT_CLASS = 'flex justify-center items-center py-2 sm:py-6 sm:min-h-[55vh]';
+
+// Thẻ lớn cho sách chọn ngẫu nhiên. Mọi dữ liệu sách đều qua escapeHtml.
+function renderFeaturedBook(book) {
+    const title = book.Title || 'Đang cập nhật';
+    const author = book.Author || 'Đang cập nhật';
+    const publisher = book.Publisher || 'Đang cập nhật';
+    const year = displayNumberOrUpdating(book.Year);
+    const shelf = book.Shelf || 'Đang cập nhật';
+    const position = displayNumberOrUpdating(book.Position);
+    const tags = parseTags(book.Types);
+    const tagsHtml = tags.length
+        ? tags.map((tag) => `<span class="inline-block bg-blue-50 text-blue-700 text-xs sm:text-sm font-semibold px-2.5 py-1 rounded-lg border border-blue-100">${escapeHtml(tag)}</span>`).join('')
+        : '<span class="text-slate-500">Đang cập nhật</span>';
+
+    const card = document.createElement('article');
+    card.className = 'featured-book w-full max-w-2xl bg-white rounded-3xl border border-blue-100 shadow-xl shadow-blue-100/60 overflow-hidden';
+    card.innerHTML = `
+        <div class="bg-gradient-to-r from-blue-600 to-indigo-600 px-5 py-6 sm:px-8 sm:py-8 text-white">
+            <span class="inline-flex items-center gap-1.5 bg-white/15 text-white text-xs font-bold uppercase tracking-wider px-3 py-1 rounded-full">🎲 Gợi ý ngẫu nhiên</span>
+            <h3 class="mt-4 text-2xl sm:text-3xl lg:text-4xl font-extrabold leading-tight [overflow-wrap:anywhere]">${escapeHtml(title)}</h3>
+            <p class="mt-2 text-base sm:text-lg text-blue-100 font-medium [overflow-wrap:anywhere]">${escapeHtml(author)}</p>
+        </div>
+        <div class="px-5 py-5 sm:px-8 sm:py-7 space-y-5">
+            <dl class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm sm:text-base">
+                <div><dt class="text-xs font-semibold uppercase tracking-wide text-slate-400">Nhà xuất bản</dt><dd class="mt-1 font-semibold text-slate-800 [overflow-wrap:anywhere]">${escapeHtml(publisher)}</dd></div>
+                <div><dt class="text-xs font-semibold uppercase tracking-wide text-slate-400">Năm xuất bản</dt><dd class="mt-1 font-semibold text-slate-800">${escapeHtml(year)}</dd></div>
+                <div class="sm:col-span-2"><dt class="text-xs font-semibold uppercase tracking-wide text-slate-400">Thể loại</dt><dd class="mt-1.5 flex flex-wrap gap-2">${tagsHtml}</dd></div>
+            </dl>
+            <div class="rounded-2xl bg-orange-50 border border-orange-100 px-4 py-3 sm:px-5 sm:py-4">
+                <div class="text-xs font-semibold uppercase tracking-wide text-orange-500">Vị trí trên kệ</div>
+                <div class="mt-1 text-lg sm:text-xl font-bold text-orange-800">📚 ${escapeHtml(book.library || activeLibrary)} · Tủ ${escapeHtml(shelf)} - Ngăn ${escapeHtml(position)}</div>
+            </div>
+            <div class="flex flex-col sm:flex-row gap-3 pt-1">
+                <button type="button" data-action="summary" class="w-full sm:flex-1 inline-flex justify-center items-center gap-2 px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold transition-colors">✨ Tóm tắt sách</button>
+                <button type="button" data-action="another" class="w-full sm:flex-1 inline-flex justify-center items-center gap-2 px-5 py-3 rounded-xl bg-white hover:bg-slate-50 text-slate-700 font-semibold border border-slate-200 transition-colors">🎲 Chọn cuốn khác</button>
+            </div>
+            <button type="button" data-action="back" class="block mx-auto text-sm font-semibold text-slate-500 hover:text-blue-600 transition-colors">← Quay lại danh sách gợi ý</button>
+        </div>`;
+    card.querySelector('[data-action="summary"]').addEventListener('click', () => openModal(book));
+    card.querySelector('[data-action="another"]').addEventListener('click', () => showRandomBook());
+    card.querySelector('[data-action="back"]').addEventListener('click', () => backToSuggestions());
+    return card;
+}
+
+// Đưa thẻ vào giữa phần màn hình còn trống bên dưới header đang dính (nếu có).
+// Thẻ cao hơn chỗ trống (điện thoại nằm dọc) thì đặt mép trên của thẻ ngay dưới header.
+function scrollFeaturedIntoView(card) {
+    const header = document.querySelector('header');
+    const headerHeight = header && getComputedStyle(header).position === 'sticky' ? header.getBoundingClientRect().height : 0;
+    const rect = card.getBoundingClientRect();
+    const available = window.innerHeight - headerHeight;
+    const gap = rect.height < available ? (available - rect.height) / 2 : 12;
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({ top: Math.max(0, window.scrollY + rect.top - headerHeight - gap), behavior: reduceMotion ? 'auto' : 'smooth' });
+}
+
+// Thoát chế độ một cuốn: quay về danh sách gợi ý (giữ thể loại đang lọc, bỏ từ khóa tìm kiếm cũ).
+async function backToSuggestions() {
+    activeSearchKeyword = '';
+    const input = document.getElementById('manualSearchInput');
+    if (input) input.value = '';
+    activeType = document.getElementById('typeFilter')?.value || '';
+    currentMode = activeType ? 'search' : 'random';
+    currentSeed = `${Date.now()}-${Math.random()}`;
+    await resetAndFetch();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
 function renderGrid(books) {
     const grid = document.getElementById('bookGrid');
     const noResult = document.getElementById('noResult');
@@ -254,7 +402,18 @@ function renderGrid(books) {
     document.getElementById('countDisplay').innerText = books.length;
     document.getElementById('totalCountDisplay').innerText = currentTotal;
     stats.classList.remove('hidden');
-    grid.classList.remove('hidden');
+
+    // Chọn ngẫu nhiên: một cuốn duy nhất, hiển thị lớn ở giữa màn hình thay vì lưới thẻ nhỏ.
+    const featured = currentMode === 'single';
+    grid.className = featured ? FEATURED_LAYOUT_CLASS : GRID_LAYOUT_CLASS;
+    document.getElementById('resultTitle').textContent = featured ? 'Cuốn sách dành cho bạn' : 'Gợi ý cho bạn';
+    document.getElementById('resultCountBadge').classList.toggle('hidden', featured);
+    if (featured) {
+        const card = renderFeaturedBook(books[0]);
+        grid.appendChild(card);
+        requestAnimationFrame(() => scrollFeaturedIntoView(card));
+        return;
+    }
 
     books.forEach((book) => {
         const title = book.Title || 'Đang cập nhật';
@@ -284,7 +443,7 @@ function renderGrid(books) {
                     ${escapeHtml(author)}
                 </p>
                 <div class="flex flex-wrap mt-auto pt-2">${tagsHtml}</div>
-                <div class="mt-3 text-sm text-orange-700 bg-orange-50 rounded-lg px-3 py-2 font-semibold">📚 Vị trí: Tủ ${escapeHtml(shelf)} - Ngăn ${escapeHtml(position)}</div>
+                <div class="mt-3 text-sm text-orange-700 bg-orange-50 rounded-lg px-3 py-2 font-semibold">📚 ${escapeHtml(book.library || activeLibrary)} · Tủ ${escapeHtml(shelf)} - Ngăn ${escapeHtml(position)}</div>
             </div>
             <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-blue-600 group-hover:text-blue-700 transition-colors">
                 <span class="text-xs font-bold uppercase tracking-wide">Tóm tắt sách</span>
@@ -340,7 +499,8 @@ async function openModal(book) {
     const modal = document.getElementById('aiModal');
     const modalContent = document.getElementById('aiModalContent');
     document.getElementById('modalBookTitle').innerText = title;
-    document.getElementById('modalBookAuthor').innerText = `Tác giả: ${author} | Tủ ${book.Shelf || 'Đang cập nhật'} - Vị trí ${displayNumberOrUpdating(book.Position)}`;
+    const library = book.library || activeLibrary;
+    document.getElementById('modalBookAuthor').innerText = `Tác giả: ${author} | ${library} · Tủ ${book.Shelf || 'Đang cập nhật'} - Vị trí ${displayNumberOrUpdating(book.Position)}`;
 
     const tagsContainer = document.getElementById('modalTagsInfo');
     tagsContainer.innerHTML = '';
@@ -351,6 +511,7 @@ async function openModal(book) {
         tagsContainer.appendChild(span);
     });
 
+    document.getElementById('aiSourceNote').textContent = '';
     document.getElementById('aiLoading').style.display = 'flex';
     document.getElementById('aiResultText').style.display = 'none';
     document.getElementById('aiError').style.display = 'none';
@@ -362,11 +523,14 @@ async function openModal(book) {
         const response = await fetch('/api/ai', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ no: book.No })
+            body: JSON.stringify({ library, no: book.No })
         });
         const aiData = await response.json();
         if (requestId !== aiRequestId) return; // người dùng đã mở cuốn khác
         if (!response.ok) throw new Error(aiData.error || 'AI request failed');
+        document.getElementById('aiSourceNote').textContent = aiData.source === 'saved'
+            ? 'Mô tả đã lưu của thư viện'
+            : 'Mô tả do AI viết';
 
         const rawText = String(aiData.text || 'Không có nội dung trả về.');
         const formattedHtml = rawText.split('\n')
@@ -396,3 +560,4 @@ function closeModal() {
         document.getElementById('aiResultText').innerHTML = '';
     }, 300);
 }
+

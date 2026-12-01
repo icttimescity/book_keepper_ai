@@ -5,19 +5,44 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Quản trị thư viện</title>
   <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    /* Màu của tòa đang chọn (admin.js đổi theo dropdown). Mặc định: xám trung tính. */
+    :root { --lib-color: #475569; --lib-tint: #f8fafc; }
+    .lib-header { border-top: 6px solid var(--lib-color); background: var(--lib-tint); transition: background .2s; }
+    .lib-badge { background: var(--lib-color); color: #fff; }
+    .lib-text { color: var(--lib-color); }
+    .lib-select { border-color: var(--lib-color); color: var(--lib-color); background: #fff; }
+  </style>
 </head>
 <body class="bg-slate-100 min-h-screen text-slate-800">
-  <header class="bg-white border-b sticky top-0 z-20">
+  <header class="lib-header border-b sticky top-0 z-20">
     <div class="max-w-7xl mx-auto px-4 py-4 flex items-center justify-between gap-3">
-      <div>
+      <div class="flex items-center gap-3">
+        <% if (allowedLibraries.length) { %>
+          <!-- Huy hiệu tòa đang thao tác: luôn hiện to, đổi màu theo tòa. -->
+          <span id="adminLibraryBadge" class="lib-badge rounded-xl px-3 py-2 text-lg font-extrabold tracking-wide"></span>
+        <% } %>
+        <div>
         <h1 class="text-xl font-bold">Quản trị thư viện</h1>
         <p class="text-xs text-slate-500">
           Đăng nhập: <b><%= sessionUser?.displayName || sessionUser?.username %></b>
           · <%= sessionUser?.role === 'admin' ? 'Admin chính' : 'Quản lý' %>
         </p>
+        </div>
       </div>
-      <div class="flex gap-2">
-        <a href="/" class="px-3 py-2 rounded-lg bg-slate-100 text-sm font-semibold">Trang học sinh</a>
+      <div class="flex flex-wrap items-center justify-end gap-2">
+        <% if (allowedLibraries.length) { %>
+          <label class="flex items-center gap-2 text-sm font-semibold text-slate-600">
+            Thư viện
+            <!-- Mọi thao tác xem / thêm / sửa / xóa / import đều áp dụng cho thư viện đang chọn. -->
+            <select id="adminLibrary" class="lib-select border-2 rounded-lg px-3 py-2 font-bold" <%= allowedLibraries.length === 1 ? 'disabled' : '' %>>
+              <% allowedLibraries.forEach(function(library) { %>
+                <option value="<%= library.code %>" data-color="<%= library.color %>" data-tint="<%= library.tint %>"><%= library.name %></option>
+              <% }) %>
+            </select>
+          </label>
+        <% } %>
+        <a id="studentPageLink" href="/" class="px-3 py-2 rounded-lg bg-slate-100 text-sm font-semibold">Trang học sinh</a>
         <form method="post" action="/admin/logout"><button class="px-3 py-2 rounded-lg bg-red-50 text-red-700 text-sm font-semibold">Đăng xuất</button></form>
       </div>
     </div>
@@ -32,6 +57,12 @@
 
     <div id="supabaseKeyStatus" class="hidden rounded-xl p-4 text-sm border"></div>
 
+    <% if (!allowedLibraries.length) { %>
+      <div class="bg-amber-50 border border-amber-200 text-amber-800 rounded-xl p-4 text-sm">
+        Tài khoản của bạn <b>chưa được phân quyền thư viện nào</b> nên chưa thể xem hoặc chỉnh sửa sách. Hãy liên hệ Admin chính.
+      </div>
+    <% } %>
+
     <section class="bg-white rounded-2xl border p-4">
       <div class="flex flex-col lg:flex-row gap-2">
         <select id="adminSearchMode" class="border rounded-lg px-3 py-2"><option value="title">Tên sách</option><option value="author">Tác giả</option></select>
@@ -44,20 +75,21 @@
     <section class="bg-white rounded-2xl border p-4">
       <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 mb-3">
         <div>
-          <h2 class="font-bold">Import sách bằng file</h2>
+          <h2 class="font-bold">Import sách bằng file · <span class="adminLibraryName lib-text"></span></h2>
           <p class="text-xs text-slate-500">Chọn file trước, sau đó chọn rõ <b>Thêm mới</b> hoặc <b>Sửa / cập nhật</b>. Hệ thống tự chia batch 500 bản ghi.</p>
         </div>
         <div class="flex flex-col sm:flex-row gap-2 sm:items-center">
+          <a id="exportCsvLink" href="#" class="inline-flex justify-center items-center px-4 py-2 rounded-lg bg-white font-semibold text-sm border hover:bg-slate-50">↓ Xuất CSV <span class="adminLibraryName lib-text ml-1"></span></a>
           <a href="/admin/template/books.csv" class="inline-flex justify-center items-center px-4 py-2 rounded-lg bg-emerald-50 text-emerald-700 font-semibold text-sm border border-emerald-200 hover:bg-emerald-100">↓ Tải CSV mẫu</a>
           <input id="importFile" type="file" accept=".json,.csv,application/json,text/csv" class="text-sm">
         </div>
       </div>
-      <div class="text-xs text-slate-500 mb-3">CSV bắt buộc có đúng 8 cột: <code>No, Title, Author, Year, Publisher, Types, Shelf, Position</code>.</div>
+      <div class="text-xs text-slate-500 mb-3">CSV bắt buộc có 8 cột: <code>No, Title, Author, Year, Publisher, Types, Shelf, Position</code>; có thể thêm cột tùy chọn <code>Description</code> (mô tả sách) — ô trống thì giữ nguyên mô tả đang có. File <b>không</b> chứa cột thư viện: dữ liệu được ghi vào thư viện đang chọn ở góc trên.</div>
 
       <div id="importModePanel" class="hidden grid md:grid-cols-2 gap-3 mb-3">
         <button type="button" id="importAddBtn" class="text-left border-2 border-emerald-200 hover:border-emerald-400 bg-emerald-50 rounded-xl p-4 transition">
           <div class="font-bold text-emerald-800">＋ Thêm mới</div>
-          <div class="text-xs text-emerald-700 mt-1">Không sửa dữ liệu cũ. Hệ thống bỏ qua No trong file và tự đánh No mới liên tiếp từ số lớn nhất hiện có + 1.</div>
+          <div class="text-xs text-emerald-700 mt-1">Không sửa dữ liệu cũ. Hệ thống bỏ qua No trong file và tự đánh No mới liên tiếp từ số lớn nhất hiện có + 1 của thư viện đang chọn.</div>
         </button>
         <button type="button" id="importUpdateBtn" class="text-left border-2 border-amber-200 hover:border-amber-400 bg-amber-50 rounded-xl p-4 transition">
           <div class="font-bold text-amber-800">✎ Sửa</div>
@@ -65,6 +97,7 @@
         </button>
       </div>
 
+      <div id="importCheckInfo" class="hidden text-sm rounded-lg p-3 mb-2 border"></div>
       <div id="importFileInfo" class="hidden text-sm bg-slate-50 border rounded-lg p-3 mb-2"></div>
       <div id="importStatus" class="text-sm text-slate-600"></div>
     </section>
@@ -74,7 +107,7 @@
       <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 mb-3">
         <div>
           <h2 class="font-bold">Tài khoản quản lý</h2>
-          <p class="text-xs text-slate-500">Các tài khoản này có thể đăng nhập /admin và chỉnh sửa dữ liệu sách. Chỉ Admin chính được quản lý tài khoản.</p>
+          <p class="text-xs text-slate-500">Các tài khoản này có thể đăng nhập /admin và chỉnh sửa sách của các thư viện được giao. Chỉ Admin chính được quản lý tài khoản.</p>
         </div>
         <button id="addManagerBtn" class="bg-indigo-600 text-white rounded-lg px-4 py-2 font-semibold text-sm">+ Thêm quản lý</button>
       </div>
@@ -84,7 +117,7 @@
       <div id="managerStatus" class="text-sm text-slate-500 mb-2"></div>
       <div class="overflow-auto">
         <table class="min-w-full text-sm">
-          <thead class="bg-slate-50 text-left"><tr><th class="p-3">Tài khoản</th><th class="p-3">Tên hiển thị</th><th class="p-3">Trạng thái</th><th class="p-3">Thao tác</th></tr></thead>
+          <thead class="bg-slate-50 text-left"><tr><th class="p-3">Tài khoản</th><th class="p-3">Tên hiển thị</th><th class="p-3">Thư viện</th><th class="p-3">Trạng thái</th><th class="p-3">Thao tác</th></tr></thead>
           <tbody id="managerTable"></tbody>
         </table>
       </div>
@@ -92,7 +125,7 @@
     <% } %>
 
     <section class="bg-white rounded-2xl border overflow-hidden">
-      <div class="p-4 flex items-center justify-between"><h2 class="font-bold">Danh sách sách</h2><span id="adminCount" class="text-sm text-slate-500"></span></div>
+      <div class="p-4 flex items-center justify-between"><h2 class="font-bold">Danh sách sách · <span class="adminLibraryName lib-text"></span></h2><span id="adminCount" class="text-sm text-slate-500"></span></div>
       <div id="adminBooksError" class="hidden mx-4 mb-3 bg-red-50 border border-red-200 text-red-800 rounded-lg p-3 text-sm"></div>
       <div class="overflow-auto">
         <table class="min-w-full text-sm">
@@ -142,6 +175,9 @@
         <label class="text-sm">Thể loại<input id="fTypes" class="mt-1 w-full border rounded-lg px-3 py-2" required></label>
         <label class="text-sm">Tủ<input id="fShelf" class="mt-1 w-full border rounded-lg px-3 py-2" required></label>
         <label class="text-sm">Vị trí<input id="fPosition" type="number" min="0" class="mt-1 w-full border rounded-lg px-3 py-2" required></label>
+        <label class="text-sm md:col-span-2">Mô tả sách <span class="text-slate-400">(để trống: AI tự viết khi học sinh xem)</span>
+          <textarea id="fDescription" rows="5" maxlength="4000" class="mt-1 w-full border rounded-lg px-3 py-2"></textarea></label>
+        <p class="text-xs text-slate-500 md:col-span-2">Đổi tên sách / tác giả / thể loại mà không sửa ô mô tả thì mô tả cũ sẽ tự bị xóa để AI viết lại cho đúng.</p>
       </div>
       <div id="formError" class="text-sm text-red-600 mt-3"></div>
       <div class="flex justify-end gap-2 mt-5"><button type="button" id="cancelDialog" class="px-4 py-2 bg-slate-100 rounded-lg">Hủy</button><button id="saveBookBtn" class="px-4 py-2 bg-blue-600 text-white rounded-lg font-semibold">Thêm mới</button></div>
@@ -156,6 +192,14 @@
       <label class="block text-sm mb-3">Tài khoản<input id="managerUsername" class="mt-1 w-full border rounded-lg px-3 py-2" placeholder="vd: quanly01" required></label>
       <label class="block text-sm mb-3">Tên hiển thị<input id="managerDisplayName" class="mt-1 w-full border rounded-lg px-3 py-2" placeholder="vd: Cô Lan" required></label>
       <label class="block text-sm mb-3">Mật khẩu<input id="managerPassword" type="password" class="mt-1 w-full border rounded-lg px-3 py-2" minlength="8" placeholder="Tối thiểu 8 ký tự. Khi sửa có thể để trống để giữ mật khẩu cũ"></label>
+      <fieldset class="text-sm mb-3">
+        <legend class="mb-1">Thư viện được quản lý</legend>
+        <div class="flex flex-wrap gap-4">
+          <% allLibraries.forEach(function(library) { %>
+            <label class="flex gap-2 items-center"><input type="checkbox" name="managerLibraries" value="<%= library.code %>"> <%= library.name %></label>
+          <% }) %>
+        </div>
+      </fieldset>
       <label class="flex gap-2 items-center text-sm mb-3"><input id="managerActive" type="checkbox" checked> Cho phép đăng nhập</label>
       <div id="managerFormError" class="text-sm text-red-600 mt-3"></div>
       <div class="flex justify-end gap-2 mt-5"><button type="button" id="cancelManagerDialog" class="px-4 py-2 bg-slate-100 rounded-lg">Hủy</button><button class="px-4 py-2 bg-indigo-600 text-white rounded-lg font-semibold">Lưu</button></div>
@@ -164,6 +208,7 @@
   <% } %>
 
   <script>window.CAN_MANAGE_USERS = <%- JSON.stringify(Boolean(canManageUsers)) %>;</script>
+  <script>window.ALLOWED_LIBRARIES = <%- JSON.stringify(allowedLibraries.map(function(library) { return library.code; })) %>;</script>
   <script src="/javascripts/admin.js"></script>
 </body>
 </html>

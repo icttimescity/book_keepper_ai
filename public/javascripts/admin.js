@@ -5,9 +5,19 @@ let totalPages = 1;
 let managerRows = [];
 let pendingImportItems = null;
 let pendingImportFileName = '';
+// Khi import Thêm mới lỗi giữa chừng, phần còn lại chỉ được tiếp tục vào đúng thư viện ban đầu.
+let pendingImportLibrary = '';
 let manualBookMode = 'add';
 const pageSize = 100;
+const LIBRARY_STORAGE_KEY = 'tuvansach.admin.library';
+const ALLOWED_LIBRARIES = Array.isArray(window.ALLOWED_LIBRARIES) ? window.ALLOWED_LIBRARIES : [];
+// Thư viện đang quản lý. rowsLibrary là thư viện của danh sách đang hiển thị:
+// nút Sửa / Xóa trên từng dòng luôn dùng giá trị này, không phụ thuộc dropdown.
+let activeLibrary = '';
+let rowsLibrary = '';
+let booksRequestId = 0;
 const EXPECTED_BOOK_HEADERS = ['No', 'Title', 'Author', 'Year', 'Publisher', 'Types', 'Shelf', 'Position'];
+const OPTIONAL_BOOK_HEADERS = ['Description'];
 
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[c]));
@@ -71,8 +81,93 @@ async function loadSupabaseStatus() {
   }
 }
 
+function readStoredLibrary() {
+  try { return localStorage.getItem(LIBRARY_STORAGE_KEY) || ''; } catch (_) { return ''; }
+}
+
+function storeLibrary(code) {
+  try { localStorage.setItem(LIBRARY_STORAGE_KEY, code); } catch (_) { /* bỏ qua */ }
+}
+
+function libraryLabel(code = activeLibrary) {
+  const option = Array.from($('adminLibrary')?.options || []).find(item => item.value === code);
+  return option ? option.textContent.trim() : code;
+}
+
+function updateLibraryDisplay() {
+  document.querySelectorAll('.adminLibraryName').forEach(el => { el.textContent = libraryLabel(); });
+  const link = $('studentPageLink');
+  if (link && activeLibrary) link.href = `/?library=${encodeURIComponent(activeLibrary)}`;
+
+  // Đổi màu cả trang theo tòa đang chọn để thủ thư quản lý nhiều tòa không thao tác nhầm.
+  const option = $('adminLibrary')?.selectedOptions?.[0];
+  if (option) {
+    document.documentElement.style.setProperty('--lib-color', option.dataset.color || '#475569');
+    document.documentElement.style.setProperty('--lib-tint', option.dataset.tint || '#f8fafc');
+  }
+  if ($('adminLibraryBadge')) $('adminLibraryBadge').textContent = activeLibrary;
+  if ($('exportCsvLink') && activeLibrary) $('exportCsvLink').href = `/admin/api/export.csv?library=${encodeURIComponent(activeLibrary)}`;
+  document.title = activeLibrary ? `${activeLibrary} · Quản trị thư viện` : 'Quản trị thư viện';
+}
+
+function hideImportCheck() {
+  const box = $('importCheckInfo');
+  if (box) { box.classList.add('hidden'); box.innerHTML = ''; }
+}
+
+function showImportCheck(html, tone) {
+  const box = $('importCheckInfo');
+  if (!box) return;
+  box.className = `text-sm rounded-lg p-3 mb-2 border ${tone === 'warning'
+    ? 'bg-red-50 border-red-300 text-red-800'
+    : 'bg-slate-50 border-slate-200 text-slate-700'}`;
+  box.innerHTML = html;
+}
+
+// Sửa / cập nhật: hỏi server xem (No, tên sách) trong file khớp với tòa nào.
+async function checkImportLibrary(library, items) {
+  const rows = items.map(item => ({ No: item?.No ?? item?.no, Title: item?.Title ?? item?.title }));
+  const { res, data } = await adminFetchJson('/admin/api/import/check', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ library, rows })
+  });
+  if (!res.ok || !data.success) throw new Error(data.error || 'Không kiểm tra được file.');
+  return data;
+}
+
+// Tài khoản quản lý từ 2 tòa trở lên phải gõ đúng mã tòa, không chỉ bấm OK.
+function confirmByTypingLibrary(library, reason) {
+  if (ALLOWED_LIBRARIES.length < 2 && !reason) return true;
+  const typed = prompt(`${reason ? reason + '\n\n' : ''}Để chắc chắn không ghi nhầm tòa, hãy gõ mã thư viện đích: ${library}`);
+  if (typed === null) return false;
+  if (typed.trim().toUpperCase() !== library) {
+    alert(`Mã vừa gõ "${typed.trim()}" không khớp với ${library}. Chưa có dữ liệu nào được ghi.`);
+    return false;
+  }
+  return true;
+}
+
+function initLibrary() {
+  const stored = readStoredLibrary();
+  activeLibrary = ALLOWED_LIBRARIES.includes(stored) ? stored : (ALLOWED_LIBRARIES[0] || '');
+  if ($('adminLibrary')) {
+    $('adminLibrary').value = activeLibrary;
+    $('adminLibrary').onchange = () => {
+      activeLibrary = $('adminLibrary').value;
+      storeLibrary(activeLibrary);
+      updateLibraryDisplay();
+      hideImportCheck();
+      $('adminSearch').value = '';
+      loadBooks(1);
+    };
+  }
+  updateLibraryDisplay();
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   loadSupabaseStatus();
+  initLibrary();
   $('adminSearchBtn').onclick = () => loadBooks(1);
   $('adminSearch').addEventListener('keydown', e => { if (e.key === 'Enter') loadBooks(1); });
   $('adminGotoBtn').onclick = goToTypedPage;
@@ -99,9 +194,16 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 async function loadBooks(page = 1) {
+  if (!activeLibrary) {
+    showBooksError('Tài khoản chưa được phân quyền thư viện nào.');
+    return;
+  }
+  const requestId = ++booksRequestId;
+  const library = activeLibrary;
   const requestedPage = Math.max(1, Math.trunc(Number(page) || 1));
   const requestedOffset = (requestedPage - 1) * pageSize;
   const params = new URLSearchParams({
+    library,
     mode: 'search',
     offset: String(requestedOffset),
     limit: String(pageSize),
@@ -112,6 +214,7 @@ async function loadBooks(page = 1) {
 
   const res = await fetch('/admin/api/books?' + params.toString(), { cache: 'no-store' });
   const data = await res.json().catch(() => ({}));
+  if (requestId !== booksRequestId) return; // đã có yêu cầu mới hơn (vd vừa đổi thư viện)
   if (res.status === 401) return handleSessionExpired();
   if (!res.ok || !data.success) {
     showBooksError(data.error || 'Không tải được dữ liệu');
@@ -129,6 +232,7 @@ async function loadBooks(page = 1) {
 
   currentPage = total === 0 ? 1 : requestedPage;
   rows = data.data || [];
+  rowsLibrary = library;
   renderTable();
 }
 
@@ -144,6 +248,7 @@ function showBooksError(message) {
     box.classList.remove('hidden');
   }
   rows = [];
+  rowsLibrary = '';
   total = 0;
   totalPages = 1;
   currentPage = 1;
@@ -283,9 +388,13 @@ function setManualBookMode(mode) {
   }
 }
 
-function openForm(book) {
+function openForm(book, bookLibrary) {
   const editingExisting = Boolean(book);
-  $('formTitle').textContent = editingExisting ? 'Sửa sách' : 'Thêm / sửa sách thủ công';
+  if (!activeLibrary) return alert('Tài khoản chưa được phân quyền thư viện nào.');
+  // Ghi nhớ thư viện của form ngay lúc mở, để đổi dropdown giữa chừng không ghi nhầm sang tòa khác.
+  $('bookForm').dataset.library = editingExisting ? (bookLibrary || rowsLibrary) : activeLibrary;
+  const formLibrary = libraryLabel($('bookForm').dataset.library);
+  $('formTitle').textContent = `${editingExisting ? 'Sửa sách' : 'Thêm / sửa sách thủ công'} · ${formLibrary}`;
   $('originalNo').value = book?.No ?? '';
   $('fNo').value = book?.No ?? '';
   $('fTitle').value = book?.Title ?? '';
@@ -295,13 +404,14 @@ function openForm(book) {
   $('fTypes').value = book?.Types ?? '';
   $('fShelf').value = book?.Shelf ?? '';
   $('fPosition').value = book?.Position ?? '';
+  $('fDescription').value = book?.Description ?? '';
   $('formError').textContent = '';
 
   if (editingExisting) {
     manualBookMode = 'update';
     $('manualModePanel').classList.add('hidden');
     $('manualModeHint').className = 'text-xs rounded-lg bg-blue-50 border border-blue-200 text-blue-800 px-3 py-2 mb-3';
-    $('manualModeHint').textContent = `Đang sửa sách No ${book.No}. Thao tác này chỉ cập nhật cuốn sách đang chọn.`;
+    $('manualModeHint').textContent = `Đang sửa sách No ${book.No} của ${formLibrary}. Thao tác này chỉ cập nhật cuốn sách đang chọn.`;
     $('fNo').required = true;
     $('fNo').readOnly = true;
     $('fNo').classList.add('bg-slate-100');
@@ -318,10 +428,18 @@ function openForm(book) {
   $('bookDialog').classList.add('flex');
 }
 function closeForm(){ $('bookDialog').classList.add('hidden'); $('bookDialog').classList.remove('flex'); }
-// Tra sách theo No trong danh sách đang hiển thị (không nhúng dữ liệu sách vào HTML để tránh XSS).
+
+// Danh sách không chứa mô tả (cho nhẹ): luôn đọc đầy đủ cuốn sách từ server trước khi mở form sửa,
+// nếu không ô Mô tả sẽ trống và bấm Lưu sẽ xóa mất mô tả đang có.
+async function openBookForEdit(library, no) {
+  const { res, data } = await adminFetchJson(`/admin/api/books/${encodeURIComponent(library)}/${Number(no)}`, { cache: 'no-store' });
+  if (!res.ok || !data.success) return alert(data.error || 'Không đọc được thông tin sách.');
+  openForm(data.data, library);
+}
+
+// Không nhúng dữ liệu sách vào HTML (tránh XSS): chỉ truyền No rồi đọc lại từ server.
 window.editBookByNo = (no) => {
-  const book = rows.find(item => Number(item.No) === Number(no));
-  if (book) openForm(book);
+  if (rowsLibrary) openBookForEdit(rowsLibrary, no);
 };
 
 function formBook(){
@@ -333,7 +451,8 @@ function formBook(){
     Publisher:$('fPublisher').value,
     Types:$('fTypes').value,
     Shelf:$('fShelf').value,
-    Position:Number($('fPosition').value)
+    Position:Number($('fPosition').value),
+    Description:$('fDescription').value
   };
 }
 
@@ -342,10 +461,12 @@ async function saveBook(e) {
   $('formError').textContent = '';
   const original = $('originalNo').value;
   const book = formBook();
+  const library = $('bookForm').dataset.library;
+  const label = libraryLabel(library);
 
   // Nút Sửa ở từng dòng luôn sửa đúng bản ghi đã chọn như trước.
   if (original) {
-    const { res, data } = await adminFetchJson(`/admin/api/books/${encodeURIComponent(original)}`, {
+    const { res, data } = await adminFetchJson(`/admin/api/books/${encodeURIComponent(library)}/${encodeURIComponent(original)}`, {
       method: 'PUT',
       headers: {'Content-Type':'application/json'},
       body: JSON.stringify(book)
@@ -363,15 +484,15 @@ async function saveBook(e) {
       $('formError').textContent = 'Chế độ Sửa / cập nhật yêu cầu No là số nguyên lớn hơn 0.';
       return;
     }
-    if (!confirm(`Sửa / cập nhật theo No ${no}?\n\n- Nếu No ${no} đã tồn tại: dữ liệu cũ sẽ được thay bằng thông tin trong form.\n- Nếu No ${no} chưa tồn tại: hệ thống sẽ thêm mới.`)) return;
+    if (!confirm(`[${label}] Sửa / cập nhật theo No ${no}?\n\n- Nếu No ${no} đã tồn tại trong ${label}: dữ liệu cũ sẽ được thay bằng thông tin trong form.\n- Nếu No ${no} chưa tồn tại: hệ thống sẽ thêm mới vào ${label}.`)) return;
   } else {
-    if (!confirm('Thêm mới cuốn sách này?\n\nHệ thống sẽ tự cấp No tiếp theo và không ghi đè bất kỳ sách cũ nào.')) return;
+    if (!confirm(`Thêm mới cuốn sách này vào ${label}?\n\nHệ thống sẽ tự cấp No tiếp theo của ${label} và không ghi đè bất kỳ sách cũ nào.`)) return;
   }
 
   const { res, data } = await adminFetchJson('/admin/api/books/manual', {
     method: 'POST',
     headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({ mode: manualBookMode, book })
+    body: JSON.stringify({ library, mode: manualBookMode, book })
   });
   if (!res.ok || !data.success) {
     $('formError').textContent = data.error || 'Không lưu được';
@@ -380,12 +501,12 @@ async function saveBook(e) {
 
   closeForm();
   if (manualBookMode === 'add') {
-    alert(`Đã thêm mới sách với No ${data.assignedNo}.`);
+    alert(`Đã thêm mới sách vào ${label} với No ${data.assignedNo}.`);
     await showLastPageOfAllBooks();
   } else {
     alert(data.action === 'updated'
-      ? `Đã cập nhật sách No ${data.assignedNo}.`
-      : `No ${data.assignedNo} chưa tồn tại nên hệ thống đã thêm mới.`);
+      ? `Đã cập nhật sách No ${data.assignedNo} của ${label}.`
+      : `No ${data.assignedNo} chưa tồn tại trong ${label} nên hệ thống đã thêm mới.`);
     await loadBooks(currentPage);
   }
 }
@@ -398,8 +519,10 @@ async function showLastPageOfAllBooks() {
 }
 
 window.deleteBook = async (no) => {
-  if (!confirm(`Xóa sách No ${no}?`)) return;
-  const { res, data } = await adminFetchJson(`/admin/api/books/${Number(no)}`, { method: 'DELETE' });
+  const library = rowsLibrary;
+  if (!library) return;
+  if (!confirm(`Xóa sách No ${no} của ${libraryLabel(library)}?`)) return;
+  const { res, data } = await adminFetchJson(`/admin/api/books/${encodeURIComponent(library)}/${Number(no)}`, { method: 'DELETE' });
   if (!res.ok || !data.success) return alert(data.error || 'Không xóa được');
   await loadBooks(currentPage);
 };
@@ -432,12 +555,13 @@ function parseCsv(text) {
 
 function validateCsvHeaders(header) {
   const missing = EXPECTED_BOOK_HEADERS.filter(h => !header.includes(h));
-  const extra = header.filter(h => !EXPECTED_BOOK_HEADERS.includes(h));
-  if (missing.length || extra.length || header.length !== EXPECTED_BOOK_HEADERS.length) {
+  const allowed = [...EXPECTED_BOOK_HEADERS, ...OPTIONAL_BOOK_HEADERS];
+  const extra = header.filter(h => !allowed.includes(h));
+  if (missing.length || extra.length || new Set(header).size !== header.length) {
     const parts = [];
     if (missing.length) parts.push(`thiếu cột: ${missing.join(', ')}`);
     if (extra.length) parts.push(`thừa/sai tên cột: ${extra.join(', ')}`);
-    throw new Error(`Cấu trúc CSV không đúng (${parts.join('; ')}). Hãy tải file CSV mẫu và giữ nguyên 8 tên cột.`);
+    throw new Error(`Cấu trúc CSV không đúng (${parts.join('; ')}). Hãy tải file CSV mẫu và giữ nguyên 8 tên cột (được thêm cột Description).`);
   }
 }
 
@@ -463,6 +587,8 @@ async function prepareImportFile(e) {
   const status = $('importStatus');
   pendingImportItems = null;
   pendingImportFileName = '';
+  pendingImportLibrary = '';
+  hideImportCheck();
   $('importModePanel').classList.add('hidden');
   $('importFileInfo').classList.add('hidden');
   if (!file) return;
@@ -503,24 +629,58 @@ async function runImport(mode) {
     return;
   }
 
+  // Chốt thư viện ngay khi bấm: mọi batch của lần import này đều ghi vào cùng một thư viện.
+  const library = activeLibrary;
+  const label = libraryLabel(library);
+  if (!library) {
+    status.textContent = 'Tài khoản chưa được phân quyền thư viện nào.';
+    return;
+  }
+  if (pendingImportLibrary && pendingImportLibrary !== library) {
+    status.textContent = `Phần còn lại của file này thuộc ${libraryLabel(pendingImportLibrary)}. Hãy chọn lại ${libraryLabel(pendingImportLibrary)} ở góc trên để tiếp tục, hoặc chọn lại file.`;
+    return;
+  }
+
   try {
     if (mode === 'update') validateImportRowsForUpdate(items);
     else validateImportRowsForAdd(items);
 
     const isAdd = mode === 'add';
     const message = isAdd
-      ? `THÊM MỚI ${items.length} bản ghi từ file "${pendingImportFileName}"?
+      ? `THÊM MỚI ${items.length} bản ghi từ file "${pendingImportFileName}" vào ${label.toUpperCase()}?
 
 - Không bản ghi cũ nào bị sửa.
 - No trong file sẽ bị bỏ qua.
-- Hệ thống tự đánh No mới liên tiếp từ số lớn nhất hiện có + 1.`
-      : `SỬA / CẬP NHẬT ${items.length} bản ghi từ file "${pendingImportFileName}"?
+- Hệ thống tự đánh No mới liên tiếp từ số lớn nhất hiện có của ${label} + 1.`
+      : `SỬA / CẬP NHẬT ${items.length} bản ghi từ file "${pendingImportFileName}" trong ${label.toUpperCase()}?
 
-- No đã tồn tại sẽ bị cập nhật bằng dữ liệu trong file (ô để trống giữ nguyên dữ liệu cũ).
-- No chưa tồn tại sẽ được thêm mới.
+- No đã tồn tại trong ${label} sẽ bị cập nhật bằng dữ liệu trong file (ô để trống giữ nguyên dữ liệu cũ).
+- No chưa tồn tại sẽ được thêm mới vào ${label}.
 
 Hãy chắc chắn đây đúng là thao tác bạn muốn.`;
-    if (!confirm(message)) {
+    // Sửa / cập nhật ghi đè dữ liệu cũ theo No: kiểm tra file có thật sự thuộc tòa đang chọn không.
+    let mismatchWarning = '';
+    if (!isAdd) {
+      status.textContent = `Đang đối chiếu file với dữ liệu hiện có của ${label}...`;
+      const check = await checkImportLibrary(library, items);
+      const target = check.results[library] || { existing: 0, titleMatches: 0 };
+      const lines = Object.entries(check.results).map(([code, r]) =>
+        `<li><b>${esc(code)}</b>: ${r.existing} No đã tồn tại, trong đó ${r.titleMatches} trùng cả tên sách</li>`).join('');
+      if (check.suggestedLibrary) {
+        const other = check.results[check.suggestedLibrary];
+        mismatchWarning = `⚠ CẢNH BÁO: file này giống ${check.suggestedLibrary} hơn!\n${check.suggestedLibrary}: ${other.titleMatches} cuốn trùng No + tên sách; ${library}: chỉ ${target.titleMatches} cuốn.\nNếu tiếp tục, ${target.existing} sách của ${library} sẽ bị ghi đè bằng dữ liệu có thể là của tòa khác.`;
+        showImportCheck(`<b>⚠ File có vẻ thuộc ${esc(check.suggestedLibrary)}, không phải ${esc(library)}.</b> Hãy kiểm tra lại dropdown thư viện.<ul class="list-disc ml-5 mt-1">${lines}</ul>`, 'warning');
+      } else {
+        showImportCheck(`Đối chiếu với dữ liệu hiện có:<ul class="list-disc ml-5 mt-1">${lines}</ul>`, 'info');
+      }
+      status.textContent = '';
+    }
+
+    if (!confirm(mismatchWarning ? `${mismatchWarning}\n\n${message}` : message)) {
+      status.textContent = 'Đã hủy. Chưa có dữ liệu nào được thay đổi.';
+      return;
+    }
+    if (!confirmByTypingLibrary(library, mismatchWarning ? `Bạn vẫn muốn ghi vào ${library} dù file có vẻ thuộc tòa khác?` : '')) {
       status.textContent = 'Đã hủy. Chưa có dữ liệu nào được thay đổi.';
       return;
     }
@@ -538,7 +698,7 @@ Hãy chắc chắn đây đúng là thao tác bạn muốn.`;
       const { res, data } = await adminFetchJson('/admin/api/import', {
         method: 'POST',
         headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ rows: batch, mode })
+        body: JSON.stringify({ library, rows: batch, mode })
       });
       if (!res.ok || !data.success) throw new Error(data.error || `Lỗi batch ${Math.floor(i / 500) + 1}`);
       if (isAdd) {
@@ -552,21 +712,25 @@ Hãy chắc chắn đây đúng là thao tác bạn muốn.`;
     }
 
     status.textContent = isAdd
-      ? `Hoàn tất: đã thêm mới ${done} bản ghi. No mới: ${firstAssigned} → ${lastAssigned}. Không ghi đè sách cũ.`
-      : `Hoàn tất: đã xử lý ${done} bản ghi (cập nhật ${updatedCount}, thêm mới ${insertedCount}). Ô để trống trong file được giữ nguyên dữ liệu cũ.`;
+      ? `Hoàn tất (${label}): đã thêm mới ${done} bản ghi. No mới: ${firstAssigned} → ${lastAssigned}. Không ghi đè sách cũ.`
+      : `Hoàn tất (${label}): đã xử lý ${done} bản ghi (cập nhật ${updatedCount}, thêm mới ${insertedCount}). Ô để trống trong file được giữ nguyên dữ liệu cũ.`;
     pendingImportItems = null;
     pendingImportFileName = '';
+    pendingImportLibrary = '';
     $('importFile').value = '';
     $('importModePanel').classList.add('hidden');
     $('importFileInfo').classList.add('hidden');
-    if (isAdd) await showLastPageOfAllBooks();
-    else await loadBooks(currentPage);
+    if (library === activeLibrary) {
+      if (isAdd) await showLastPageOfAllBooks();
+      else await loadBooks(currentPage);
+    }
   } catch (err) {
     // Đặc biệt với Thêm mới: nếu các batch trước đã thành công, chỉ giữ lại phần chưa xử lý.
     // Nhờ đó người quản lý bấm lại sẽ không thêm trùng các batch đã hoàn tất.
     if (mode === 'add' && done > 0 && done < items.length) {
       pendingImportItems = items.slice(done);
-      $('importFileInfo').innerHTML = `<b>${esc(pendingImportFileName)}</b> · đã thêm ${done} bản ghi, còn ${pendingImportItems.length} bản ghi chưa xử lý. Bấm <b>Thêm mới</b> để tiếp tục phần còn lại.`;
+      pendingImportLibrary = library;
+      $('importFileInfo').innerHTML = `<b>${esc(pendingImportFileName)}</b> · ${esc(label)} · đã thêm ${done} bản ghi, còn ${pendingImportItems.length} bản ghi chưa xử lý. Bấm <b>Thêm mới</b> để tiếp tục phần còn lại.`;
       status.textContent = `Lỗi sau khi đã thêm ${done}/${items.length} bản ghi: ${err.message}. Các bản ghi đã thêm được giữ nguyên; hệ thống sẽ chỉ tiếp tục phần còn lại khi bấm lại.`;
     } else {
       status.textContent = 'Lỗi: ' + err.message;
@@ -604,12 +768,13 @@ function renderManagers() {
     <tr class="border-t">
       <td class="p-3 font-semibold">${esc(user.username)}</td>
       <td class="p-3">${esc(user.display_name)}</td>
+      <td class="p-3">${(user.libraries || []).length ? (user.libraries || []).map(code => `<span class="inline-block px-2 py-0.5 mr-1 rounded bg-blue-50 text-blue-700 text-xs font-semibold">${esc(code)}</span>`).join('') : '<span class="text-amber-700 text-xs">Chưa giao</span>'}</td>
       <td class="p-3"><span class="px-2 py-1 rounded-full text-xs font-semibold ${user.active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}">${user.active ? 'Đang hoạt động' : 'Đã khóa'}</span></td>
       <td class="p-3 whitespace-nowrap">
         <button class="text-indigo-600 font-semibold mr-3" onclick="editManagerById(${Number(user.id)})">Sửa</button>
         <button class="text-red-600 font-semibold" onclick="deleteManagerById(${Number(user.id)})">Xóa</button>
       </td>
-    </tr>`).join('') : '<tr><td colspan="4" class="p-4 text-center text-slate-500">Chưa có tài khoản quản lý.</td></tr>';
+    </tr>`).join('') : '<tr><td colspan="5" class="p-4 text-center text-slate-500">Chưa có tài khoản quản lý.</td></tr>';
 }
 
 function openManagerForm(user) {
@@ -620,6 +785,8 @@ function openManagerForm(user) {
   $('managerPassword').value = '';
   $('managerPassword').required = !user;
   $('managerActive').checked = user ? Boolean(user.active) : true;
+  const assigned = user ? (user.libraries || []) : [];
+  document.querySelectorAll('input[name="managerLibraries"]').forEach(box => { box.checked = assigned.includes(box.value); });
   $('managerFormError').textContent = '';
   $('managerDialog').classList.remove('hidden');
   $('managerDialog').classList.add('flex');
@@ -641,8 +808,13 @@ async function saveManager(e) {
   const payload = {
     username: $('managerUsername').value,
     display_name: $('managerDisplayName').value,
-    active: $('managerActive').checked
+    active: $('managerActive').checked,
+    libraries: Array.from(document.querySelectorAll('input[name="managerLibraries"]:checked')).map(box => box.value)
   };
+  if (!payload.libraries.length) {
+    $('managerFormError').textContent = 'Hãy chọn ít nhất một thư viện cho tài khoản quản lý.';
+    return;
+  }
   const password = $('managerPassword').value;
   if (password) payload.password = password;
   if (!id && !password) {
@@ -682,3 +854,4 @@ window.deleteManagerById = async (id) => {
   if (!res.ok || !data.success) return alert(data.error || 'Không xóa được tài khoản.');
   await loadManagers();
 };
+

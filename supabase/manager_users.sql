@@ -1,5 +1,6 @@
--- Chạy file này MỘT LẦN trong Supabase Dashboard -> SQL Editor.
--- Tài khoản admin/admin vẫn nằm trong .env và không lưu ở bảng này.
+-- Chạy file này trong Supabase Dashboard -> SQL Editor. An toàn khi chạy lại nhiều lần,
+-- dùng được cho cả cài mới lẫn nâng cấp bảng cũ.
+-- Tài khoản admin chính nằm trong .env và không lưu ở bảng này.
 -- Bảng này chỉ chứa các tài khoản quản lý bổ sung.
 
 create table if not exists public.manager_users (
@@ -8,11 +9,32 @@ create table if not exists public.manager_users (
   display_name text not null,
   password_hash text not null,
   active boolean not null default true,
+  -- Các thư viện tài khoản này được quản lý (vd {T35}, {T36} hoặc {T35,T36}).
+  libraries text[] not null default '{}',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint manager_users_username_not_empty check (trim(username) <> ''),
   constraint manager_users_display_name_not_empty check (trim(display_name) <> '')
 );
+
+-- Nâng cấp bảng cũ: các tài khoản quản lý đang có giữ nguyên quyền với T35 (thư viện duy nhất trước đây).
+-- Tài khoản tạo mới sau này mặc định chưa có thư viện nào; admin chính chọn khi tạo tài khoản.
+alter table public.manager_users add column if not exists libraries text[] not null default '{T35}';
+alter table public.manager_users alter column libraries set default '{}';
+
+-- Chỉ chấp nhận mã thư viện hợp lệ. Thêm thư viện mới (vd T37): sửa danh sách này,
+-- đồng thời sửa services/libraries.js và supabase/books.sql.
+do $$
+begin
+  if exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.manager_users'::regclass and conname = 'manager_users_libraries_check'
+  ) then
+    alter table public.manager_users drop constraint manager_users_libraries_check;
+  end if;
+  alter table public.manager_users
+    add constraint manager_users_libraries_check check (libraries <@ array['T35', 'T36']::text[]);
+end $$;
 
 alter table public.manager_users enable row level security;
 
@@ -25,3 +47,6 @@ grant usage, select on sequence public.manager_users_id_seq to service_role;
 
 create index if not exists manager_users_username_idx
   on public.manager_users (username);
+
+-- Báo PostgREST (REST API của Supabase) nạp lại cấu trúc bảng ngay.
+notify pgrst, 'reload schema';

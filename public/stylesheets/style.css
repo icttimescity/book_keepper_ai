@@ -3,6 +3,16 @@ body {
   background-color: #f8fafc;
 }
 
+/* Header dính đầu trang chỉ khi màn hình đủ rộng và đủ cao.
+   Điện thoại dọc: các ô lọc xếp dọc nên header rất cao; điện thoại ngang: màn hình quá thấp. */
+@media (min-width: 640px) and (min-height: 600px) {
+  /* header.site-header: ưu tiên hơn class tiện ích của Tailwind CDN (được nạp sau file này). */
+  header.site-header {
+    position: sticky;
+    top: 0;
+  }
+}
+
 /* Hiệu ứng thẻ sách */
 .book-card {
   transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);

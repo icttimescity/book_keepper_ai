@@ -1,17 +1,26 @@
 const fs = require('fs');
 const path = require('path');
-const { supabaseSelect } = require('./supabaseRest');
+const { supabaseSelect, supabaseWrite } = require('./supabaseRest');
+const { resolveLibrary } = require('./libraries');
 
-const LOCAL_DATA_PATH = path.join(__dirname, '..', 'data', 'databookT35.json');
+const DATA_DIR = path.join(__dirname, '..', 'data');
 const INDEX_CACHE_MS = 5 * 60 * 1000;
 const MAX_BATCH = 1000;
+// Danh sách sách không cần mô tả (dài); mô tả chỉ đọc khi mở một cuốn (getBookByNo).
+const LIST_COLUMNS = 'Library,No,Title,Author,Year,Publisher,Types,Shelf,Position';
 
-let localCache = null;
-let supabaseIndexCache = null;
-let supabaseIndexCacheAt = 0;
+// Mọi cache đều tách theo mã thư viện để dữ liệu T35 và T36 không bao giờ lẫn vào nhau.
+const localCache = new Map();
+const supabaseIndexCache = new Map();
 
-function normalizeBook(book) {
+function optionalText(value) {
+  return value === undefined || value === null ? null : String(value).trim();
+}
+
+function normalizeBook(book, library) {
   return {
+    // Cột trong database là "Library"; API trả cho trình duyệt vẫn dùng khóa "library".
+    library: String(book.Library ?? book.library ?? library ?? ''),
     No: Number(book.No ?? book.no ?? 0),
     Title: String(book.Title ?? book.title ?? 'Đang cập nhật'),
     Author: String(book.Author ?? book.author ?? 'Đang cập nhật'),
@@ -19,17 +28,31 @@ function normalizeBook(book) {
     Publisher: String(book.Publisher ?? book.publisher ?? 'Đang cập nhật'),
     Types: String(book.Types ?? book.types ?? 'Đang cập nhật'),
     Shelf: String(book.Shelf ?? book.shelf ?? 'Đang cập nhật'),
-    Position: Number(book.Position ?? book.position ?? 0)
+    Position: Number(book.Position ?? book.position ?? 0),
+    // null = chưa có mô tả (AI sẽ viết ở lượt xem đầu tiên).
+    Description: optionalText(book.Description ?? book.description)
   };
 }
 
-function loadLocalBooks() {
-  if (localCache) return localCache;
-  const raw = JSON.parse(fs.readFileSync(LOCAL_DATA_PATH, 'utf8'));
+function localDataPath(library) {
+  return path.join(DATA_DIR, `databook${library}.json`);
+}
+
+// Dữ liệu offline của từng thư viện: data/databookT35.json, data/databookT36.json, ...
+function loadLocalBooks(libraryValue) {
+  const library = resolveLibrary(libraryValue, { required: true });
+  if (localCache.has(library)) return localCache.get(library);
+  const filePath = localDataPath(library);
+  if (!fs.existsSync(filePath)) {
+    throw new Error(`Chưa có dữ liệu offline cho ${library} (thiếu file data/databook${library}.json).`);
+  }
+  const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
   const rows = Array.isArray(raw) ? raw : raw.data;
-  if (!Array.isArray(rows)) throw new Error('File databookT35.json không hợp lệ');
-  localCache = rows.map(normalizeBook);
-  return localCache;
+  if (!Array.isArray(rows)) throw new Error(`File databook${library}.json không hợp lệ`);
+  // Mã thư viện lấy theo tên file, không tin cột library (nếu có) bên trong file.
+  const books = rows.map((row) => ({ ...normalizeBook(row), library }));
+  localCache.set(library, books);
+  return books;
 }
 
 function hashSeed(seed) {
@@ -61,10 +84,9 @@ function seededShuffle(values, seed) {
   return result;
 }
 
-async function loadSupabaseIndex() {
-  if (supabaseIndexCache && (Date.now() - supabaseIndexCacheAt) < INDEX_CACHE_MS) {
-    return supabaseIndexCache;
-  }
+async function loadSupabaseIndex(library) {
+  const cached = supabaseIndexCache.get(library);
+  if (cached && (Date.now() - cached.at) < INDEX_CACHE_MS) return cached.index;
 
   const nos = [];
   const typesByNo = new Map();
@@ -74,6 +96,7 @@ async function loadSupabaseIndex() {
   while (true) {
     const { data } = await supabaseSelect({
       select: 'No,Types',
+      Library: `eq.${library}`,
       order: 'No.asc',
       offset,
       limit: MAX_BATCH
@@ -93,38 +116,43 @@ async function loadSupabaseIndex() {
     offset += data.length;
   }
 
-  if (!nos.length) throw new Error('Supabase không trả về dữ liệu sách');
+  // Supabase trả về rỗng:
+  // - Thư viện có file offline (vd T35): bất thường (sai RLS, chưa chạy migration...) => báo lỗi để dùng offline.
+  // - Thư viện chưa có file offline (vd T36 mới tạo, chưa import): trạng thái hợp lệ, trả danh sách rỗng.
+  if (!nos.length && fs.existsSync(localDataPath(library))) {
+    throw new Error(`Supabase không trả về dữ liệu sách của ${library}`);
+  }
 
-  supabaseIndexCache = {
+  const index = {
     nos,
     typesByNo,
     categories: Array.from(typeSet).sort((a, b) => a.localeCompare(b, 'vi'))
   };
-  supabaseIndexCacheAt = Date.now();
-  return supabaseIndexCache;
+  supabaseIndexCache.set(library, { index, at: Date.now() });
+  return index;
 }
 
-
-function invalidateBookIndexCache() {
-  supabaseIndexCache = null;
-  supabaseIndexCacheAt = 0;
-  // Local fallback is bundled/static; it is intentionally not mutated by admin writes.
+// Gọi sau mọi thao tác ghi. Không truyền library thì xóa cache của tất cả thư viện.
+function invalidateBookIndexCache(library) {
+  if (library === undefined) supabaseIndexCache.clear();
+  else supabaseIndexCache.delete(library);
+  // Dữ liệu offline là file tĩnh đi kèm mã nguồn; thao tác admin không sửa file này.
 }
 
 // Chuẩn hóa để tìm kiếm không phân biệt hoa/thường và dấu tiếng Việt (chỉ dùng cho dữ liệu offline).
 function foldText(value) {
   return String(value || '')
     .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[̀-ͯ]/g, '')
     .replace(/đ/g, 'd')
     .replace(/Đ/g, 'D')
     .toLowerCase()
     .trim();
 }
 
-function getLocalCategories() {
+function getLocalCategories(library) {
   const set = new Set();
-  loadLocalBooks().forEach((book) => {
+  loadLocalBooks(library).forEach((book) => {
     const type = String(book.Types || '').trim();
     if (type && type !== '#N/A') set.add(type);
   });
@@ -143,8 +171,8 @@ function parseOffset(value) {
   return Math.max(0, Math.trunc(num));
 }
 
-async function getRandomPageFromSupabase({ seed, offset, limit, type }) {
-  const index = await loadSupabaseIndex();
+async function getRandomPageFromSupabase({ library, seed, offset, limit, type }) {
+  const index = await loadSupabaseIndex(library);
   const selectedType = String(type || '').trim();
   const pool = selectedType ? index.nos.filter((no) => index.typesByNo.get(no) === selectedType) : index.nos;
   const order = seededShuffle(pool, seed);
@@ -152,11 +180,12 @@ async function getRandomPageFromSupabase({ seed, offset, limit, type }) {
   if (!selectedNos.length) return { data: [], total: pool.length, source: 'supabase' };
 
   const { data } = await supabaseSelect({
-    select: '*',
+    select: LIST_COLUMNS,
+    Library: `eq.${library}`,
     No: `in.(${selectedNos.join(',')})`
   });
 
-  const map = new Map(data.map((row) => [Number(row.No), normalizeBook(row)]));
+  const map = new Map(data.map((row) => [Number(row.No), normalizeBook(row, library)]));
   return {
     data: selectedNos.map((no) => map.get(no)).filter(Boolean),
     total: pool.length,
@@ -164,9 +193,9 @@ async function getRandomPageFromSupabase({ seed, offset, limit, type }) {
   };
 }
 
-function getRandomPageFromLocal({ seed, offset, limit, type }) {
+function getRandomPageFromLocal({ library, seed, offset, limit, type }) {
   const selectedType = String(type || '').trim();
-  const books = loadLocalBooks().filter((book) => !selectedType || String(book.Types || '').trim() === selectedType);
+  const books = loadLocalBooks(library).filter((book) => !selectedType || String(book.Types || '').trim() === selectedType);
   const order = seededShuffle(books.map((book) => book.No), seed);
   const selectedNos = order.slice(offset, offset + limit);
   const map = new Map(books.map((book) => [book.No, book]));
@@ -177,9 +206,10 @@ function getRandomPageFromLocal({ seed, offset, limit, type }) {
   };
 }
 
-async function getSearchPageFromSupabase({ q, searchMode, type, offset, limit }) {
+async function getSearchPageFromSupabase({ library, q, searchMode, type, offset, limit }) {
   const params = {
-    select: '*',
+    select: LIST_COLUMNS,
+    Library: `eq.${library}`,
     order: 'No.asc',
     offset,
     limit
@@ -196,18 +226,18 @@ async function getSearchPageFromSupabase({ q, searchMode, type, offset, limit })
 
   const { data, total } = await supabaseSelect(params, { count: true });
   return {
-    data: data.map(normalizeBook),
+    data: data.map((row) => normalizeBook(row, library)),
     total,
     source: 'supabase'
   };
 }
 
-function getSearchPageFromLocal({ q, searchMode, type, offset, limit }) {
+function getSearchPageFromLocal({ library, q, searchMode, type, offset, limit }) {
   const keyword = foldText(q);
   const selectedType = String(type || '').trim();
   const field = searchMode === 'author' ? 'Author' : 'Title';
 
-  const filtered = loadLocalBooks().filter((book) => {
+  const filtered = loadLocalBooks(library).filter((book) => {
     if (selectedType && String(book.Types || '').trim() !== selectedType) return false;
     if (!keyword) return true;
     return foldText(book[field]).includes(keyword);
@@ -220,12 +250,14 @@ function getSearchPageFromLocal({ q, searchMode, type, offset, limit }) {
   };
 }
 
+// query.library là bắt buộc: route phải xác định thư viện (và quyền) trước khi gọi.
 async function listBooks(query, options = {}) {
   const mode = query.mode === 'search' ? 'search' : 'random';
-  const limit = parseLimit(query.limit, mode === 'random' ? 100 : 100);
+  const limit = parseLimit(query.limit, 100);
   const offset = parseOffset(query.offset);
 
   const args = {
+    library: resolveLibrary(query.library, { required: true }),
     seed: query.seed || 'library',
     offset,
     limit,
@@ -241,7 +273,7 @@ async function listBooks(query, options = {}) {
   } catch (error) {
     // Trang admin không được lặng lẽ hiển thị dữ liệu offline: admin sửa/xóa theo No trên Supabase.
     if (options.noFallback) throw error;
-    console.warn('[Books] Supabase unavailable, using local fallback:', error.message);
+    console.warn(`[Books ${args.library}] Supabase unavailable, using local fallback:`, error.message);
     const fallback = mode === 'search'
       ? getSearchPageFromLocal(args)
       : getRandomPageFromLocal(args);
@@ -250,19 +282,20 @@ async function listBooks(query, options = {}) {
   }
 }
 
-async function getCategories() {
+async function getCategories(libraryValue) {
+  const library = resolveLibrary(libraryValue, { required: true });
   try {
-    const index = await loadSupabaseIndex();
+    const index = await loadSupabaseIndex(library);
     return { data: index.categories, source: 'supabase' };
   } catch (error) {
-    console.warn('[Categories] Supabase unavailable, using local fallback:', error.message);
-    return { data: getLocalCategories(), source: 'offline', warning: error.message };
+    console.warn(`[Categories ${library}] Supabase unavailable, using local fallback:`, error.message);
+    return { data: getLocalCategories(library), source: 'offline', warning: error.message };
   }
 }
 
-async function getRandomBook(type) {
+async function getRandomBook(library, type) {
   const seed = `${Date.now()}-${Math.random()}`;
-  const page = await listBooks({ mode: 'random', seed, offset: 0, limit: 1, type: type || '' });
+  const page = await listBooks({ library, mode: 'random', seed, offset: 0, limit: 1, type: type || '' });
   return {
     data: page.data[0] || null,
     source: page.source,
@@ -270,20 +303,43 @@ async function getRandomBook(type) {
   };
 }
 
-async function getBookByNo(no) {
+async function getBookByNo(libraryValue, no) {
+  const library = resolveLibrary(libraryValue, { required: true });
   const target = Number(no);
   if (!Number.isInteger(target) || target <= 0) return null;
   try {
-    const { data } = await supabaseSelect({ select: '*', No: `eq.${target}`, limit: 1 });
-    return data[0] ? normalizeBook(data[0]) : null;
+    const { data } = await supabaseSelect({ select: '*', Library: `eq.${library}`, No: `eq.${target}`, limit: 1 });
+    return data[0] ? normalizeBook(data[0], library) : null;
   } catch (error) {
-    console.warn('[Book by No] Supabase unavailable, using local fallback:', error.message);
-    return loadLocalBooks().find((book) => book.No === target) || null;
+    console.warn(`[Book by No ${library}] Supabase unavailable, using local fallback:`, error.message);
+    return loadLocalBooks(library).find((book) => book.No === target) || null;
   }
+}
+
+// Lưu mô tả AI vừa viết. Chỉ ghi khi sách VẪN CHƯA có mô tả (is.null) và tên / tác giả / thể loại
+// vẫn đúng như lúc gọi AI: nếu thủ thư vừa sửa sách hoặc vừa điền tay thì bỏ qua, không ghi đè.
+// Trả về true nếu đã ghi.
+async function saveDescription(book, text) {
+  const library = resolveLibrary(book?.library, { required: true });
+  const no = Number(book?.No);
+  const description = String(text || '').trim();
+  if (!Number.isInteger(no) || no <= 0 || !description) return false;
+  const rows = await supabaseWrite('PATCH', {
+    Library: `eq.${library}`,
+    No: `eq.${no}`,
+    Title: `eq.${book.Title}`,
+    Author: `eq.${book.Author}`,
+    Types: `eq.${book.Types}`,
+    Description: 'is.null',
+    select: 'No'
+  }, { Description: description }, { prefer: 'return=representation' });
+  return Array.isArray(rows) && rows.length > 0;
 }
 
 module.exports = {
   listBooks,
+  saveDescription,
+  LIST_COLUMNS,
   getBookByNo,
   foldText,
   getCategories,

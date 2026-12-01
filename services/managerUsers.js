@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const { supabaseTableRequest } = require('./supabaseRest');
+const { normalizeLibraryList, sanitizeStoredLibraries } = require('./libraries');
 
 const TABLE = 'manager_users';
 
@@ -79,6 +80,7 @@ function safeManager(row) {
     username: String(row.username || ''),
     display_name: String(row.display_name || ''),
     active: Boolean(row.active),
+    libraries: sanitizeStoredLibraries(row.libraries),
     created_at: row.created_at || null,
     updated_at: row.updated_at || null
   };
@@ -92,7 +94,7 @@ async function findManagerByUsername(username) {
   // Cách này cũng hỗ trợ các tài khoản đã được nhập thủ công trực tiếp trên Supabase
   // trước khi hệ thống tự chuẩn hóa username về chữ thường.
   const { data } = await supabaseTableRequest(TABLE, 'GET', {
-    select: 'id,username,display_name,password_hash,active,created_at,updated_at',
+    select: 'id,username,display_name,password_hash,active,libraries,created_at,updated_at',
     order: 'id.asc'
   }, undefined, { keyMode: 'admin' });
 
@@ -146,7 +148,7 @@ async function getManagerForSession(id) {
   if (cached && Date.now() - cached.at < SESSION_CHECK_TTL_MS) return cached.row;
 
   const { data } = await supabaseTableRequest(TABLE, 'GET', {
-    select: 'id,username,display_name,password_hash,active',
+    select: 'id,username,display_name,password_hash,active,libraries',
     id: `eq.${numericId}`,
     limit: 1
   }, undefined, { keyMode: 'admin' });
@@ -157,16 +159,26 @@ async function getManagerForSession(id) {
 
 // Phiên hợp lệ khi: tài khoản còn tồn tại, đang hoạt động, cùng username
 // và chưa đổi mật khẩu kể từ lúc đăng nhập.
-async function isManagerSessionValid(session) {
+// Trả về thông tin tài khoản hiện tại (kèm danh sách thư viện được phân quyền) hoặc null.
+// Quyền thư viện luôn đọc từ database, nên admin thu hồi quyền là có hiệu lực ngay (tối đa ~30 giây).
+async function getValidManagerSession(session) {
   const row = await getManagerForSession(session?.userId);
-  if (!row || !row.active) return false;
-  if (cleanText(row.username).toLowerCase() !== cleanText(session.username).toLowerCase()) return false;
-  return passwordVersion(row.password_hash) === session.pv;
+  if (!row || !row.active) return null;
+  if (cleanText(row.username).toLowerCase() !== cleanText(session.username).toLowerCase()) return null;
+  if (passwordVersion(row.password_hash) !== session.pv) return null;
+  return safeManager(row);
+}
+
+// Tài khoản quản lý phải được giao ít nhất một thư viện.
+function validateLibraries(value) {
+  const libraries = normalizeLibraryList(value === undefined ? [] : value);
+  if (!libraries.length) throw new Error('Hãy chọn ít nhất một thư viện cho tài khoản quản lý.');
+  return libraries;
 }
 
 async function listManagers() {
   const { data } = await supabaseTableRequest(TABLE, 'GET', {
-    select: 'id,username,display_name,active,created_at,updated_at',
+    select: 'id,username,display_name,active,libraries,created_at,updated_at',
     order: 'username.asc'
   }, undefined, { keyMode: 'admin' });
   return Array.isArray(data) ? data.map(safeManager) : [];
@@ -182,6 +194,7 @@ async function createManager(input) {
     display_name: displayName,
     password_hash: hashPassword(validatePassword(input.password)),
     active: input.active !== false,
+    libraries: validateLibraries(input.libraries),
     updated_at: new Date().toISOString()
   };
 
@@ -205,6 +218,7 @@ async function updateManager(id, input) {
     payload.display_name = displayName;
   }
   if (input.active !== undefined) payload.active = Boolean(input.active);
+  if (input.libraries !== undefined) payload.libraries = validateLibraries(input.libraries);
   if (String(input.password || '')) payload.password_hash = hashPassword(validatePassword(input.password));
 
   invalidateManagerCache(numericId);
@@ -248,7 +262,8 @@ module.exports = {
   verifyPassword,
   validatePassword,
   passwordVersion,
-  isManagerSessionValid,
+  getValidManagerSession,
+  validateLibraries,
   invalidateManagerCache,
   isMissingManagerTableError
 };

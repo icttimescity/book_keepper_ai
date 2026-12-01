@@ -92,7 +92,7 @@ test('Đăng nhập admin, cookie dùng được, sai mật khẩu nhiều lần
   assert.equal(status.json.user.role, 'admin');
 
   // Supabase không chạy => admin API trả 503 thay vì lặng lẽ dùng dữ liệu offline.
-  const books = await req('/admin/api/books', { headers: { cookie } });
+  const books = await req('/admin/api/books?library=T35', { headers: { cookie } });
   assert.equal(books.res.status, 503);
   assert.equal(books.json.offline, true);
 
@@ -126,4 +126,28 @@ test('Production từ chối mật khẩu admin mặc định', async () => {
   assert.equal(res.status, 503);
   process.env.ADMIN_USERNAME = 'admin';
   process.env.ADMIN_PASSWORD = 'mat-khau-test-123';
+});
+
+test('Offline: mỗi tòa dùng dữ liệu dự phòng của riêng mình, mã lạ trả 400', async () => {
+  const t35 = await req('/api/books?library=T35&mode=random&seed=x&limit=3');
+  assert.equal(t35.json.library, 'T35');
+  assert.ok(t35.json.data.every((book) => book.library === 'T35'));
+
+  const t36 = await req('/api/books?library=T36&mode=search&q=Peter Pan&limit=3');
+  assert.equal(t36.res.status, 200);
+  assert.equal(t36.json.source, 'offline');
+  assert.ok(t36.json.data.length > 0 && t36.json.data.every((book) => book.library === 'T36'));
+  assert.ok(t36.json.data.some((book) => book.Title === 'Peter Pan.'), 'đọc từ data/databookT36.json, không lẫn sách T35');
+
+  // Sách T36 có trong dữ liệu offline thì AI vẫn tra được (No 1 của T36 khác No 1 của T35).
+  const repository = require('../services/bookRepository');
+  const book = await repository.getBookByNo('T36', 1);
+  assert.equal(book.Title, 'Peter Pan.');
+
+  assert.equal((await req('/api/books/categories?library=T99')).res.status, 400);
+  assert.equal((await req('/api/ai', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ library: 'T99', no: 1 })
+  })).res.status, 400);
 });

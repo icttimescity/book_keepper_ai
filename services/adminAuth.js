@@ -1,5 +1,6 @@
 const crypto = require('crypto');
-const { isManagerSessionValid } = require('./managerUsers');
+const { getValidManagerSession } = require('./managerUsers');
+const { allLibraryCodes } = require('./libraries');
 
 const COOKIE_NAME = 'tuvansach_admin';
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
@@ -74,10 +75,12 @@ function readToken(token) {
 async function resolveSession(req) {
   const session = readToken(req.cookies?.[COOKIE_NAME]);
   if (!session) return { session: null };
-  if (session.role === 'admin') return { session };
+  // Admin chính quản lý được mọi thư viện.
+  if (session.role === 'admin') return { session: { ...session, libraries: allLibraryCodes() } };
   try {
-    const valid = await isManagerSessionValid(session);
-    return { session: valid ? session : null };
+    const manager = await getValidManagerSession(session);
+    // Không lấy quyền thư viện từ cookie: luôn dùng giá trị hiện tại trong database.
+    return { session: manager ? { ...session, libraries: manager.libraries } : null };
   } catch (error) {
     console.warn('[Admin session check]', error.message);
     return { session: null, unavailable: true };
@@ -112,6 +115,15 @@ async function requireSuperAdmin(req, res, next) {
   next();
 }
 
+// Chặn thao tác trên thư viện mà tài khoản không được phân quyền.
+function assertLibraryAccess(user, library) {
+  if (!Array.isArray(user?.libraries) || !user.libraries.includes(library)) {
+    const error = new Error(`Tài khoản của bạn không có quyền quản lý ${library}.`);
+    error.httpStatus = 403;
+    throw error;
+  }
+}
+
 function cookieOptions() {
   return {
     httpOnly: true,
@@ -135,5 +147,6 @@ module.exports = {
   requireSuperAdmin,
   setAdminCookie,
   clearAdminCookie,
+  assertLibraryAccess,
   _internals: { createToken, readToken }
 };

@@ -1,37 +1,45 @@
 const express = require('express');
 const router = express.Router();
 const repository = require('../services/bookRepository');
+const { resolveLibrary } = require('../services/libraries');
+
+// Trang học sinh: thiếu ?library thì dùng thư viện mặc định (T35) để link cũ vẫn chạy.
+function sendError(res, label, error) {
+  if (error?.httpStatus === 400) return res.status(400).json({ success: false, error: error.message });
+  console.error(label, error);
+  return res.status(500).json({ success: false, error: error.message });
+}
 
 router.get('/', async (req, res) => {
   try {
-    const result = await repository.listBooks(req.query);
+    const library = resolveLibrary(req.query.library);
+    const result = await repository.listBooks({ ...req.query, library });
     res.set('Cache-Control', 'no-store');
-    res.json({ success: true, ...result });
+    res.json({ success: true, library, ...result });
   } catch (error) {
-    console.error('[GET /api/books]', error);
-    res.status(500).json({ success: false, error: error.message });
+    sendError(res, '[GET /api/books]', error);
   }
 });
 
-router.get('/categories', async (_req, res) => {
+router.get('/categories', async (req, res) => {
   try {
-    const result = await repository.getCategories();
+    const library = resolveLibrary(req.query.library);
+    const result = await repository.getCategories(library);
     res.set('Cache-Control', 'no-store');
-    res.json({ success: true, ...result });
+    res.json({ success: true, library, ...result });
   } catch (error) {
-    console.error('[GET /api/books/categories]', error);
-    res.status(500).json({ success: false, error: error.message });
+    sendError(res, '[GET /api/books/categories]', error);
   }
 });
 
 router.get('/random', async (req, res) => {
   try {
-    const result = await repository.getRandomBook(String(req.query.type || ''));
+    const library = resolveLibrary(req.query.library);
+    const result = await repository.getRandomBook(library, String(req.query.type || ''));
     res.set('Cache-Control', 'no-store');
-    res.json({ success: true, ...result });
+    res.json({ success: true, library, ...result });
   } catch (error) {
-    console.error('[GET /api/books/random]', error);
-    res.status(500).json({ success: false, error: error.message });
+    sendError(res, '[GET /api/books/random]', error);
   }
 });
 

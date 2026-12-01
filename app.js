@@ -45,7 +45,7 @@ app.use(logger('dev'));
 // Body mặc định nhỏ; riêng route import trong /admin tự khai báo giới hạn lớn hơn.
 var smallJson = express.json({ limit: '100kb' });
 app.use(function(req, res, next) {
-  if (req.path === '/admin/api/import') return next();
+  if (req.path === '/admin/api/import' || req.path === '/admin/api/import/check') return next();
   smallJson(req, res, next);
 });
 app.use(express.urlencoded({ extended: false, limit: '20kb' }));

@@ -89,3 +89,87 @@ test('Prompt AI được dựng ở server từ dữ liệu sách', () => {
   assert.match(prompt, /Tên sách: "Doraemon"/);
   assert.match(prompt, /Truyện tranh/);
 });
+
+const { resolveLibrary, normalizeLibraryList, sanitizeStoredLibraries } = require('../services/libraries');
+const { cacheKey } = require('../routes/ai')._internals;
+
+test('Thư viện: chuẩn hóa mã, mặc định T35, chặn mã lạ', () => {
+  assert.equal(resolveLibrary(''), 'T35');
+  assert.equal(resolveLibrary(' t36 '), 'T36');
+  assert.throws(() => resolveLibrary('', { required: true }), /Thiếu thư viện/);
+  assert.throws(() => resolveLibrary('T99'), /không tồn tại/);
+  assert.deepEqual(normalizeLibraryList(['t36', 'T35', 'T36']), ['T35', 'T36']);
+  assert.throws(() => normalizeLibraryList(['T35', 'T99']), /không tồn tại/);
+  assert.deepEqual(sanitizeStoredLibraries(['T36', 'rác', null]), ['T36']);
+  assert.deepEqual(sanitizeStoredLibraries(null), []);
+});
+
+test('Cache AI tách theo thư viện: cùng No ở hai tòa không dùng chung lời giới thiệu', () => {
+  const book = { No: 5, Title: 'A', Author: 'B', Types: 'C' };
+  assert.notEqual(cacheKey({ ...book, library: 'T35' }), cacheKey({ ...book, library: 'T36' }));
+});
+
+const adminInternals = require('../routes/admin')._internals;
+
+test('Gợi ý tòa: chỉ cảnh báo khi tòa khác khớp rõ rệt hơn', () => {
+  const { suggestLibrary } = adminInternals;
+  assert.equal(suggestLibrary('T36', { T35: { titleMatches: 40 }, T36: { titleMatches: 2 } }), 'T35');
+  assert.equal(suggestLibrary('T36', { T35: { titleMatches: 2 }, T36: { titleMatches: 0 } }), null, 'quá ít dòng khớp thì không cảnh báo');
+  assert.equal(suggestLibrary('T36', { T35: { titleMatches: 30 }, T36: { titleMatches: 20 } }), null, 'chênh lệch nhỏ thì không cảnh báo');
+  assert.equal(suggestLibrary('T35', { T35: { titleMatches: 50 } }), null);
+});
+
+test('CSV xuất ra bọc ngoặc kép khi có dấu phẩy / ngoặc kép / xuống dòng', () => {
+  const { csvCell } = adminInternals;
+  assert.equal(csvCell('Dế Mèn'), 'Dế Mèn');
+  assert.equal(csvCell('Thế giới,'), '"Thế giới,"');
+  assert.equal(csvCell('Cuốn "A"'), '"Cuốn ""A"""');
+  assert.equal(csvCell(null), '');
+});
+
+test('Mô tả nhập tay: ô trống không đụng mô tả cũ, quá dài bị chặn', () => {
+  assert.equal('Description' in buildUpdatedBook({ No: 1, Description: '  ' }, { Title: 'A' }), false);
+  assert.equal(buildUpdatedBook({ No: 1, Description: ' Hay ' }, {}).Description, 'Hay');
+  assert.throws(() => buildUpdatedBook({ No: 1, Description: 'x'.repeat(4001) }, {}), /4000/);
+});
+
+test('Model AI: model chính + dự phòng, không trùng', () => {
+  const { aiModels, shouldTryNextModel } = require('../routes/ai')._internals;
+  const saved = { m: process.env.AGNES_MODEL, f: process.env.AGNES_FALLBACK_MODELS };
+  try {
+    delete process.env.AGNES_MODEL; delete process.env.AGNES_FALLBACK_MODELS;
+    assert.deepEqual(aiModels(), ['agnes-3.0-flash', 'agnes-2.5-flash']);
+    process.env.AGNES_MODEL = 'agnes-2.5-flash';
+    assert.deepEqual(aiModels(), ['agnes-2.5-flash', 'agnes-3.0-flash']);
+    process.env.AGNES_FALLBACK_MODELS = 'none';
+    assert.deepEqual(aiModels(), ['agnes-2.5-flash']);
+    assert.equal(shouldTryNextModel(404), true);
+    assert.equal(shouldTryNextModel(401), false);
+    assert.equal(shouldTryNextModel(429), false);
+  } finally {
+    if (saved.m === undefined) delete process.env.AGNES_MODEL; else process.env.AGNES_MODEL = saved.m;
+    if (saved.f === undefined) delete process.env.AGNES_FALLBACK_MODELS; else process.env.AGNES_FALLBACK_MODELS = saved.f;
+  }
+});
+
+test('Import: dòng thiếu cột tùy chọn lấy giá trị đang có để mọi dòng cùng bộ cột', () => {
+  const { alignOptionalFields } = adminInternals;
+  const books = alignOptionalFields([{ No: 1, Description: 'a' }, { No: 2 }, { No: 3 }], new Map([[2, { Description: 'cũ' }]]));
+  assert.deepEqual(books.map((b) => b.Description), ['a', 'cũ', null]);
+});
+
+test('Thể loại: mọi cách viết của cùng một thể loại về một dạng', () => {
+  const { normalizeTypes, normalizeBookForAppend, buildUpdatedBook } = require('../services/bookNormalize');
+  for (const v of ['Tiếng anh', 'Tiếng Anh', 'TIẾNG ANH', '  tiếng   anh ']) assert.equal(normalizeTypes(v), 'Tiếng anh');
+  for (const v of ['Văn học', 'Văn Học', 'VĂN HỌC']) assert.equal(normalizeTypes(v), 'Văn học');
+  assert.equal(normalizeTypes('THAM KHẢO'), 'Tham khảo');
+  assert.equal(normalizeTypes('Kĩ năng sống'), 'Kỹ năng sống');
+  assert.equal(normalizeTypes('Kỹ Năng Sống'), 'Kỹ năng sống');
+  assert.equal(normalizeTypes('Tham khảo cho giáo viên bằng Tếng Anh'), 'Tham khảo cho giáo viên bằng tiếng anh');
+  assert.equal(normalizeTypes('#N/A'), 'Đang cập nhật');
+  assert.equal(normalizeTypes(''), 'Đang cập nhật');
+  // Chữ tổ hợp (NFD) được chuẩn về NFC.
+  assert.equal(normalizeTypes('Lịch sử'.normalize('NFD')), 'Lịch sử'.normalize('NFC'));
+  assert.equal(normalizeBookForAppend({ Title: 'A', Types: 'VĂN HỌC' }, 1).Types, 'Văn học');
+  assert.equal(buildUpdatedBook({ No: 1, Types: 'Tiếng Anh' }, {}).Types, 'Tiếng anh');
+});
